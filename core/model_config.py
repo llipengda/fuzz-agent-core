@@ -1,6 +1,6 @@
 """Select the model policy for a process entry point, including its worker threads."""
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Literal
 
@@ -12,7 +12,7 @@ _mode: Policy = "web"
 
 
 @contextmanager
-def use_policy(mode: Policy) -> Iterator[None]:
+def use_policy(mode: Policy) -> Generator[None, None, None]:
     """Scope a startup choice to the entry point, never to a request."""
     global _mode
     if mode not in ("cli", "web"):
