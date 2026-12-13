@@ -20,7 +20,7 @@ from core.config import (
     warn_if_rfc_missing,
 )
 from core.rag import build_retriever
-from core import chat_endpoint
+from core import chat_endpoint, model_config
 from core.rfc_cache import QueryCachedRetriever
 from core.ui import ask_after_fix_failure, ask_before_step, ask_completed_pipeline, ask_for_hint, ask_resume_state, ask_wait_for_fix, run_agent_step, UI
 
@@ -239,10 +239,7 @@ class BasePipeline:
             tracker = TokenUsageTracker()
             task_logger = self.tool_usage_logger.for_task(task)
             callbacks: list[BaseCallbackHandler] = [tracker, task_logger]
-            print_reasoning = os.environ.get("LLM_PRINT_REASONING", "").lower() in {
-                "1", "true", "yes", "on"
-            } or bool(os.environ.get("LLM_REASONING_FORMAT", "").strip())
-            print_reasoning = get_interaction() is None and print_reasoning
+            print_reasoning = get_interaction() is None and model_config.print_reasoning()
             # Reasoning is always retained in the structured log when the model
             # provides it; terminal output remains opt-in.
             callbacks.append(

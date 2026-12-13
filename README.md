@@ -2,7 +2,7 @@
 
 Shared files for `llm-generated-mutators-framework` and `fuzz-agent` live here.
 Each parent pins one commit of this repository at `shared/`. The parents keep
-their own entry points, settings, product text, dependencies and tests.
+their own entry points, model policies, dependencies and project tests.
 This repository is a source dependency. Run project commands from a parent.
 
 ## Make a shared change
@@ -32,9 +32,15 @@ its recorded version after unstaging a pin, use
 ## File ownership
 
 - `agent-reference/` and `prompts/` are linked as directories.
-- `core/`, `chat-backend/`, `peach_dsl/`, `pipeline/` and `examples/`
-  mix shared files with local files. Only individual shared files are linked.
+- Core owns all of `chat-backend/`, including the conversation prompts, knowledge
+  document and service. The host exposes these through individual file links,
+  as it does for shared files in `core/`, `peach_dsl/`, `pipeline/` and `examples/`.
   The root `.python-version` is shared as well.
+- Each parent owns its `core/model_config.py`. The framework supports CLI
+  environment defaults. The Web-only host requires an explicit profile.
+  A selected Web profile takes precedence in both projects, including embeddings.
+  Run `uv run python -m unittest discover -s shared/tests -p test_model_config.py`
+  in each parent to check this boundary.
 - Keep variant-specific files in the parent. Adding a shared path that would
   replace a local file stops the update. Reconcile ownership before retrying.
 - Preserve the host directory when using a linked module's `__file__`.

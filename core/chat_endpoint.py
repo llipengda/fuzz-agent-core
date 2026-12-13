@@ -53,3 +53,45 @@ class ChatEndpoint:
 # Set once in the isolated worker before creating the pipeline or any agents.
 # Includes embedding settings so later profile edits do not affect this run.
 worker_chat_endpoint: ChatEndpoint | None = None
+
+
+@dataclass(frozen=True)
+class ModelDefaults:
+    """Non-secret defaults for one configuration lookup."""
+
+    model: str
+    pipeline_model: str
+    diagnosis_model: str | None = None
+    temperature: float = 0.7
+    pipeline_temperature: float = 0.7
+    reasoning_format: str | None = None
+    thinking_type: str | None = None
+    reasoning_effort: str | None = None
+
+
+def model_defaults() -> ModelDefaults:
+    """Read the worker snapshot at use time, before consulting the host."""
+    if worker_chat_endpoint is not None:
+        model = worker_chat_endpoint.model
+        return ModelDefaults(model=model, pipeline_model=model)
+    from core.model_config import cli_defaults
+
+    return cli_defaults()
+
+
+def client_options() -> ChatEndpointOptions:
+    if worker_chat_endpoint is not None:
+        return worker_chat_endpoint.options()
+    from core.model_config import cli_chat_options
+
+    return cli_chat_options()
+
+
+def embedding_default() -> EmbeddingEndpoint:
+    if worker_chat_endpoint is not None:
+        if worker_chat_endpoint.embedding is None:
+            raise ValueError("Embedding configuration is required")
+        return worker_chat_endpoint.embedding
+    from core.model_config import cli_embedding
+
+    return cli_embedding()
