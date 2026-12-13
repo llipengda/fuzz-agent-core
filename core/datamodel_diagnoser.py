@@ -1081,7 +1081,7 @@ def add_llm_judgment(
 def _default_llm_model() -> str:
     try:
         defaults = chat_endpoint.model_defaults()
-    except RuntimeError:
+    except chat_endpoint.ModelNotConfigured:
         # Reporting a missing selection should preserve the original error.
         return "<not configured>"
     return defaults.diagnosis_model or defaults.model

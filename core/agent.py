@@ -46,7 +46,7 @@ class _LanguageMiddleware(AgentMiddleware):
             message = messages[index]
             if not isinstance(message, HumanMessage):
                 continue
-            content = message.content
+            content = cast(str | list[str | dict[str, object]], message.content)
             localized: str | list[str | dict[str, object]]
             if isinstance(content, str):
                 localized = content + "\n\n" + self.instruction

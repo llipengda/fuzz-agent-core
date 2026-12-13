@@ -55,6 +55,10 @@ class ChatEndpoint:
 worker_chat_endpoint: ChatEndpoint | None = None
 
 
+class ModelNotConfigured(RuntimeError):
+    """The host has no model source for the current request."""
+
+
 @dataclass(frozen=True)
 class ModelDefaults:
     """Non-secret defaults for one configuration lookup."""
