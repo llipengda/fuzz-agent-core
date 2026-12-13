@@ -11,7 +11,7 @@ import threading
 import time
 from pydantic import TypeAdapter, ValidationError
 
-from core import chat_endpoint
+from core import chat_endpoint, model_config
 from core.config import build_config_from_args
 from core.interaction import PipelineStopped, use_interaction
 from core.log import log_session
@@ -35,6 +35,7 @@ class ProgressHandler(logging.Handler):
                 pass
 
 
+@model_config.use_policy("web")
 def main() -> None:
     endpoint_json = os.environ.pop('PEACH_CHAT_WORKER_ENDPOINT', None)
     store, run_id = Store(Path(sys.argv[1])), sys.argv[2]
@@ -53,6 +54,7 @@ def main() -> None:
     handler = ProgressHandler(port)
     protocol = str(run['protocol'])
     outcome = 'failed'
+    previous_endpoint = chat_endpoint.worker_chat_endpoint
     try:
         if endpoint_json is None:
             raise RuntimeError('Missing Web model configuration for this run')
@@ -108,6 +110,7 @@ def main() -> None:
             record['error'] = str(error)
             store.save('run', record, db)
     finally:
+        chat_endpoint.worker_chat_endpoint = previous_endpoint
         with store.transaction() as db:
             record = store.get('run', run_id, db)
             record['worker_outcome'] = outcome

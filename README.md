@@ -2,7 +2,7 @@
 
 Shared files for `llm-generated-mutators-framework` and `fuzz-agent` live here.
 Each parent pins one commit of this repository at `shared/`. The parents keep
-their own entry points, policy selection, dependencies and project tests.
+their own entry points, dependencies and project tests.
 This repository is a source dependency. Run project commands from a parent.
 
 ## Make a shared change
@@ -36,13 +36,12 @@ its recorded version after unstaging a pin, use
   document and service. The host exposes these through individual file links,
   as it does for shared files in `core/`, `peach_dsl/`, `pipeline/` and `examples/`.
   The root `.python-version` is shared as well.
-- Core owns `core/model_config.py` and both policy implementations. Each parent
-  provides a UTF-8 `model-policy.txt` at its root. The framework selects
-  `cli-web` (`core/model_config_cli.py`), and fuzz-agent selects `web-only`
-  (`core/model_config_web.py`). This file contains only the selector, never
-  credentials. The selector is read once per process. An invalid or missing
-  file stops startup. Restart after changing it. Both policies use the selected
-  Web profile for generation and embeddings whenever one is supplied.
+- Core owns `core/model_config.py` and both policy implementations. The
+  entry point passes `"cli"` or `"web"` to `model_config.use_policy` for
+  the lifetime of the process, including its threads. The default is Web.
+  Choose once at startup, never per message. CLI entry points use
+  `core/model_config_cli.py`. The API and each fresh worker select
+  `core/model_config_web.py`. A selected Web profile always takes precedence.
   Run `uv run python -m unittest discover -s shared/tests -p test_model_config.py`
   in each parent to check this boundary.
 - Keep variant-specific files in the parent. Adding a shared path that would

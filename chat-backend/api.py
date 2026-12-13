@@ -15,6 +15,7 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
+from core import model_config
 from core.run_lock import ROOT
 from chat_backend import wire
 from chat_backend.agent import AgentQueue, Responder
@@ -40,15 +41,16 @@ def create_app(data_root: Path | None = None, *, responder: Responder | None = N
         except BlockingIOError:
             lease.close()
             raise RuntimeError('Only one API service may own this data directory') from None
-        service.recover()
-        queue.start()
-        try:
-            yield
-        finally:
-            queue.closed = True
-            await asyncio.to_thread(service.close)
-            await asyncio.to_thread(queue.close)
-            lease.close()
+        with model_config.use_policy("web"):
+            service.recover()
+            queue.start()
+            try:
+                yield
+            finally:
+                queue.closed = True
+                await asyncio.to_thread(service.close)
+                await asyncio.to_thread(queue.close)
+                lease.close()
 
     app = FastAPI(title='Peach Conversation API', lifespan=lifespan)
     app.add_middleware(UploadBodyLimit, maximum=limits.file_bytes + 1024 * 1024)

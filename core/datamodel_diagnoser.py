@@ -1512,7 +1512,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--llm-model",
-        help=model_config.DIAGNOSIS_MODEL_HELP,
+        help=model_config.diagnosis_model_help(),
     )
     parser.add_argument(
         "--llm-temperature", type=float, default=0.0, help="Temperature for --llm"
@@ -1575,4 +1575,5 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    with model_config.use_policy("cli"):
+        raise SystemExit(main())
