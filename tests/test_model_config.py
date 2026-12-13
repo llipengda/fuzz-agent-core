@@ -1,9 +1,12 @@
 """Exercise the shared model selection boundary from either parent checkout."""
 
 from contextlib import ExitStack
+from importlib.util import module_from_spec, spec_from_file_location
 import os
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
+from types import ModuleType
 import unittest
 from unittest.mock import Mock, patch
 
@@ -12,9 +15,49 @@ if Path.cwd().resolve() == Path(__file__).resolve().parents[1]:
 
 from pydantic import SecretStr
 
+import core
 from core import chat_endpoint, model_config
 from core.chat_endpoint import ChatEndpoint, ModelDefaults
 from core.embedding_endpoint import EmbeddingEndpoint
+
+
+class HostModelPolicyTests(unittest.TestCase):
+    def setUp(self) -> None:
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.dict(os.environ, {"LLM_MODEL": "local-test"}, clear=True))
+        stack.enter_context(patch.dict(vars(core)))
+        stack.enter_context(patch.dict(sys.modules, {"dotenv": None}))
+        self.host = Path(stack.enter_context(TemporaryDirectory()))
+        (self.host / "core").mkdir()
+        self.link = self.host / "core" / "model_config.py"
+        self.link.symlink_to(Path(model_config.__file__).resolve())
+
+    def load_policy(self, value: str | None) -> ModuleType:
+        if value is not None:
+            (self.host / "model-policy.txt").write_text(value, encoding="utf-8")
+        spec = spec_from_file_location("core._policy_probe", self.link)
+        if spec is None or spec.loader is None:
+            self.fail("Unable to import the temporary policy selector")
+        module = module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_cli_host_uses_local_defaults(self) -> None:
+        selected = self.load_policy("cli-web\n")
+        self.assertEqual(selected.POLICY, "cli-web")
+        self.assertEqual(selected.cli_defaults().model, "local-test")
+
+    def test_web_host_rejects_local_defaults(self) -> None:
+        selected = self.load_policy("web-only\n")
+        self.assertEqual(selected.POLICY, "web-only")
+        with self.assertRaises(chat_endpoint.ModelNotConfigured):
+            selected.cli_defaults()
+
+    def test_missing_or_invalid_policy_is_an_error(self) -> None:
+        for value in (None, "", "  \n", "unexpected", "cli-web\nweb-only\n"):
+            with self.subTest(value=value), self.assertRaisesRegex(RuntimeError, r"model-policy\.txt"):
+                self.load_policy(value)
 
 
 class WebModelConfigTests(unittest.TestCase):
