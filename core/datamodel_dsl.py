@@ -14,7 +14,7 @@ import tempfile
 from typing import Any, Iterable, cast
 
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = Path(__file__).parent.parent.resolve()
 
 
 def normalize_identifier(value: str) -> str:

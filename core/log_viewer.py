@@ -9,7 +9,7 @@ import webbrowser
 import click
 
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = Path(__file__).parent.parent.resolve()
 
 
 def render_viewer(source: str, name: str) -> str:

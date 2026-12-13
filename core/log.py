@@ -79,7 +79,7 @@ class PipelineLogger(BaseCallbackHandler):
         safe_protocol = re.sub(r"[^A-Za-z0-9_.-]+", "_", self.protocol).strip("._")
         if not safe_protocol:
             safe_protocol = "unknown"
-        root = log_root or Path(__file__).resolve().parent.parent / "logs"
+        root = log_root or Path(__file__).parent.parent.resolve() / "logs"
         self.path = root / safe_protocol / "log.jsonl"
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.session_id = str(uuid4())

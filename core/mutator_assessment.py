@@ -15,7 +15,7 @@ from core.mutator_codegen import MutatorPlan, PacketMutatorPlan
 
 
 SEMANTIC_VALUE_CRITERION = mutators_prompts.SEMANTIC_VALUE_CRITERION
-_ROOT = Path(__file__).resolve().parents[1]
+_ROOT = Path(__file__).parents[1].resolve()
 RANDOM_BASELINE_DOCUMENT = _ROOT / "agent-reference" / "random-mutation-baseline.md"
 
 

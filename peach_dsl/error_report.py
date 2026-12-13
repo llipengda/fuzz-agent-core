@@ -379,7 +379,7 @@ def convert_reports_subprocess(
 ) -> subprocess.CompletedProcess[str]:
     """Convert generated DSL and Peach reports in an isolated interpreter."""
 
-    project_root = Path(__file__).resolve().parent.parent
+    project_root = Path(__file__).parent.parent.resolve()
     runner = (
         "import sys; "
         "sys.path.insert(0, sys.argv.pop(1)); "

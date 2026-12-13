@@ -36,7 +36,7 @@ from core.tool_result import (
 )
 
 
-_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+_PROJECT_ROOT = Path(__file__).parent.parent.resolve()
 _MAX_SEARCH_FILE_BYTES = 1_000_000
 _MAX_SEARCH_FILES = 2_000
 # Bounded stripes serialize read/modify/replace for the same resolved path.

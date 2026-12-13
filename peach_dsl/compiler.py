@@ -25,7 +25,7 @@ from .sdk import Schema, to_peach_artifacts
 
 
 PEACH_NAMESPACE = "http://peachfuzzer.com/2012/Peach"
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = Path(__file__).parent.parent.resolve()
 _DSL_IMPORT_LOCK = RLock()
 
 
