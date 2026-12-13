@@ -46,7 +46,8 @@ class _LanguageMiddleware(AgentMiddleware):
             message = messages[index]
             if not isinstance(message, HumanMessage):
                 continue
-            content = cast(str | list[str | dict[str, object]], message.content)
+            # LangChain leaves the dictionary type in multimodal messages unspecified.
+            content = cast(str | list[str | dict[str, object]], getattr(message, "content"))
             localized: str | list[str | dict[str, object]]
             if isinstance(content, str):
                 localized = content + "\n\n" + self.instruction
