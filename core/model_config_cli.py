@@ -62,7 +62,7 @@ def print_reasoning() -> bool:
 def cli_embedding() -> EmbeddingEndpoint:
     return EmbeddingEndpoint(
         chunk_size=int(os.environ.get("LLM_EMBEDDING_CHUNK_SIZE", "64") or "64"),
-        model=os.environ.get("LLM_EMBEDDING_MODEL", "text-embedding-ada-002"),
+        model=os.environ.get("LLM_EMBEDDING_MODEL", "text-embedding-3-large"),
         url=(os.environ.get("LLM_EMBEDDING_BASE_URL")
              or os.environ.get("OPENAI_API_BASE")
              or os.environ.get("OPENAI_BASE_URL")
