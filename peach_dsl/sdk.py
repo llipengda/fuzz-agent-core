@@ -15,7 +15,7 @@ from ipaddress import IPv4Address, IPv6Address
 import re
 import textwrap
 from types import CodeType, MappingProxyType
-from typing import Callable, Generic, Literal, Self, TypeVar, cast, get_args, overload
+from typing import Callable, Generic, Literal, Protocol, Self, TypeGuard, TypeVar, cast, get_args, overload
 from xml.etree import ElementTree as ET
 
 
@@ -124,6 +124,28 @@ class ComputedReference(ComputedArgument[T_co], Generic[T_co]):
     _detached: bool = False
     _scope_up: int = 0
     _scope_token: object | None = dataclass_field(default=None, repr=False, compare=False)
+
+    def resolve_path(
+        self,
+        container_path: tuple[str, ...],
+        scope_tokens: Mapping[tuple[str, ...], tuple[object, ...]] | None = None,
+    ) -> tuple[str, ...]:
+        if self._detached:
+            raise ValueError(
+                f"cannot resolve computed argument {'.'.join(self.path)!r}: "
+                "reference belongs to a detached schema instance"
+            )
+        if self._scope_up > len(container_path):
+            raise ValueError("computed argument scope lies outside the target model")
+        scope = container_path[:-self._scope_up] if self._scope_up else container_path
+        path = scope + self.path
+        if scope_tokens is not None and self._scope_token is not None:
+            if not any(token is self._scope_token for token in scope_tokens.get(scope, ())):
+                raise ValueError(
+                    f"cannot resolve computed argument {'.'.join(path)!r}: "
+                    "declaration scope is absent from the target model"
+                )
+        return path
 
 
 ComputedParameter = T | ComputedArgument[T]
@@ -1068,6 +1090,10 @@ def _common_peach_options(
 Length = int | Field[int] | MemberRef[int] | Fixed[int] | Expr
 
 
+def _is_integer(value: object) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 @dataclass(frozen=True, slots=True)
 class Occurs:
     """Inclusive minimum and maximum occurrence counts for a repeated field."""
@@ -1077,7 +1103,7 @@ class Occurs:
 
     def __post_init__(self) -> None:
         for name, value in (("min_occurs", self.min_occurs), ("max_occurs", self.max_occurs)):
-            if isinstance(value, bool) or not isinstance(value, int):
+            if not _is_integer(value):
                 raise TypeError(f"{name} must be an int, not bool or another scalar type")
         if self.min_occurs < 0:
             raise ValueError("min_occurs must be non-negative")
@@ -1427,11 +1453,9 @@ class BlockField:
         for name, member in fields.items():
             child = _normalize_block_member(member)
             normalized[name] = child
-            if isinstance(
-                member, (ComputedArgument, _SchemaInstance, BlockField)
-            ):
+            if _is_computed_binding(member):
                 computed_bindings[id(member)] = (name,)
-            if isinstance(child, (ComputedArgument, _SchemaInstance, BlockField)):
+            if _is_computed_binding(child):
                 computed_bindings[id(child)] = (name,)
             if isinstance(member, _SchemaInstance) and isinstance(
                 child, _SchemaInstance
@@ -1446,6 +1470,10 @@ class BlockField:
         self.fields = MappingProxyType(normalized)
         self.owner: type[Schema] | None = None
         self.name: str | None = None
+
+    @property
+    def computed_scope_tokens(self) -> tuple[object, ...]:
+        return (self._scope_token,)
 
     def __set_name__(self, owner: type[Schema], name: str) -> None:
         self.owner = owner
@@ -2109,7 +2137,7 @@ def _bind_computed_argument(
     if isinstance(argument, MemberRef):
         bound = id(argument.instance) in bindings or id(argument.instance.binding_root) in bindings
         if not bound and defer_unbound:
-            return argument
+            return cast(MemberRef[object], argument)
         rebound = _bind_nested_length(cast(MemberRef[int], argument), bindings)
         if isinstance(rebound, MemberRef):
             return ComputedReference[object](rebound.path, _detached=not bound, _scope_up=scope_up, _scope_token=scope_token)
@@ -2268,6 +2296,10 @@ def _bind_schema_member_references(
     return member
 
 
+def _is_computed_binding(member: object) -> bool:
+    return isinstance(member, (ComputedArgument, _SchemaInstance, BlockField))
+
+
 class SchemaMeta(type):
     __schema_fields__: Mapping[str, SchemaMember]
     __schema_defaults__: SchemaDefaults
@@ -2283,8 +2315,9 @@ class SchemaMeta(type):
         bindings: dict[int, tuple[str, _SchemaInstance]] = {}
         computed_bindings: dict[int, tuple[str, ...]] = {}
         for base in bases:
-            for field_name, member in getattr(base, "__schema_fields__", {}).items():
-                if isinstance(member, (ComputedArgument, _SchemaInstance, BlockField)):
+            inherited_fields: Mapping[str, SchemaMember] = getattr(base, "__schema_fields__", {})
+            for field_name, member in inherited_fields.items():
+                if _is_computed_binding(member):
                     computed_bindings[id(member)] = (field_name,)
                 if isinstance(member, _SchemaInstance):
                     bindings[id(member)] = (field_name, member)
@@ -2296,8 +2329,8 @@ class SchemaMeta(type):
                 namespace[field_name] = clone
 
         for field_name, member in tuple(namespace.items()):
-            if isinstance(member, (ComputedArgument, _SchemaInstance, BlockField)):
-                computed_bindings[id(cast(object, member))] = (field_name,)
+            if _is_computed_binding(member):
+                computed_bindings[id(member)] = (field_name,)
 
         for field_name, member in tuple(namespace.items()):
             if isinstance(
@@ -2502,6 +2535,13 @@ class FieldReference:
     _value_kind: str | None = dataclass_field(default=None, compare=False, repr=False)
     _scope_up: int = dataclass_field(default=0, compare=False, repr=False)
 
+    @property
+    def value_kind(self) -> str | None:
+        return self._value_kind
+
+    def enclosing_scope(self, path: tuple[str, ...]) -> tuple[str, ...]:
+        return path[:-self._scope_up] if self._scope_up else path
+
 
 @dataclass(frozen=True, slots=True)
 class ExprResult:
@@ -2572,6 +2612,10 @@ class SchemaResult(_EvaluationResultMixin):
     _xml_paths: bool = dataclass_field(default=False, repr=False, compare=False)
     _computed_scope_tokens: tuple[object, ...] = dataclass_field(default=(), repr=False, compare=False)
 
+    @property
+    def computed_scope_tokens(self) -> tuple[object, ...]:
+        return self._computed_scope_tokens
+
     def __str__(self) -> str:
         return format_schema_result(self)
 
@@ -2620,8 +2664,8 @@ EvaluationResult = SchemaResult | UnionResult
 SchemaInput = type[Schema] | Schema | SchemaUnion | NamedUnion
 
 
-def _evaluate_schema(target: SchemaInput) -> EvaluationResult:
-    """Compile a schema DSL expression into an immutable result tree."""
+def evaluate_schema_tree(target: SchemaInput) -> EvaluationResult:
+    """Evaluate a diagnostic tree with DSL paths before mapping to XML instances."""
 
     if isinstance(target, Schema):
         result = _evaluate_concrete_schema(
@@ -2670,10 +2714,10 @@ def _index_peach_xml(root: ET.Element) -> tuple[dict[str, ET.Element], dict[int,
 def _root_peach_model_name(target: SchemaInput, name: str | None, include_header: bool) -> str:
     model_name = name or _schema_input_name(target)
     if include_header and not isinstance(target, (SchemaUnion, NamedUnion)) and _schema_input_has_packet_union(target):
-        root_schema = type(target) if isinstance(target, Schema) else cast(type[Schema], target)
+        root_schema = type(target) if isinstance(target, Schema) else target
         defaults: dict[type[Schema], SchemaDefaults] = {}
         dependencies: dict[type[Schema], set[type[Schema]]] = {}
-        _collect_peach_models(cast(type[Schema] | Schema, target), ROOT_DEFAULTS, defaults, dependencies=dependencies)
+        _collect_peach_models(target, ROOT_DEFAULTS, defaults, dependencies=dependencies)
         names, _ = _resolve_peach_model_names(
             _order_peach_models(defaults, dependencies), defaults, root_schema,
             root_name=name, root_overrides=target.overrides if isinstance(target, Schema) else {},
@@ -2756,7 +2800,7 @@ def evaluate_schema(
     target: SchemaInput, *, name: str | None = None, include_header: bool = True,
 ) -> EvaluationResult:
     """Evaluate rooted instance paths; array items use name[] patterns."""
-    result = _evaluate_schema(target)
+    result = evaluate_schema_tree(target)
     diagnostic_result = result
     library = include_header and not isinstance(target, (SchemaUnion, NamedUnion)) and _schema_input_has_packet_union(target)
     if not library:
@@ -2822,9 +2866,8 @@ def evaluate_schema(
             aliases.setdefault(member.path, []).append((instance, path))
         return replace(member, path=path, _dsl_path=member.path, _xml_paths=True)
 
-    root_node = child(model, "value") if isinstance(result, UnionResult) or (
-        isinstance(result, SchemaResult) and result.flags_layout is not None
-    ) else model
+    wrapped = isinstance(result, UnionResult) or result.flags_layout is not None
+    root_node = child(model, "value") if wrapped else model
     annotated = annotate(result, root_node, ())
 
     def sources(member: ResultMember, instance: tuple[str, ...]) -> ResultMember:
@@ -3043,9 +3086,7 @@ def _optional_packet_source(
     # paths in enclosing scopes, nearest first. A global suffix search can
     # accidentally select a field in an unrelated sibling container.
     packet_prefix = root_parts if root_parts is not None else optional_parts[:1]
-    container = optional_parts[len(packet_prefix):-1]
-    if reference._scope_up:
-        container = container[:-reference._scope_up]
+    container = reference.enclosing_scope(optional_parts[len(packet_prefix):-1])
     if packet_fields is None:
         return _packet_path_text(optional_parts[:-1] + reference_parts)
     for depth in range(len(container), -1, -1):
@@ -3480,7 +3521,7 @@ def _to_peach_data_model(
     ):
         return _to_peach_model_library(target, name=name)
 
-    result = _evaluate_schema(target)
+    result = evaluate_schema_tree(target)
     if isinstance(result, SchemaResult) and result.flags_layout is not None:
         # A DataModel cannot itself carry a Flags layout. Keep the packed
         # value as one child, just as a top-level Union has a value child.
@@ -3599,7 +3640,7 @@ def _to_peach_model_library(target: type[Schema] | Schema, *, name: str | None) 
     """Write reachable schemas once and link them with Peach ``ref`` blocks."""
 
     root_schema = type(target) if isinstance(target, Schema) else target
-    root_overrides = target.overrides if isinstance(target, Schema) else {}
+    root_overrides: Mapping[str, Override] = target.overrides if isinstance(target, Schema) else {}
     models: dict[type[Schema], SchemaDefaults] = {}
     dependencies: dict[type[Schema], set[type[Schema]]] = {}
     _collect_peach_models(target, ROOT_DEFAULTS, models, dependencies=dependencies)
@@ -3630,7 +3671,7 @@ def _to_peach_model_library(target: type[Schema] | Schema, *, name: str | None) 
                 "DataModel",
                 {"name": model_names[schema]},
             )
-            overrides = root_overrides if schema is root_schema else {}
+            overrides: Mapping[str, Override] = root_overrides if schema is root_schema else {}
             result = _evaluate_concrete_schema(schema, overrides, inherited_defaults)
             numeric_settings[model_names[schema]] = _peach_numeric_settings(result)
             prefix = packet_prefixes.get(schema)
@@ -3835,7 +3876,7 @@ def _peach_packet_model_prefixes(root: type[Schema] | _SchemaInstance) -> Mappin
 
     def visit(target: type[Schema] | _SchemaInstance) -> None:
         schema = cast(type[Schema], type(target) if isinstance(target, _SchemaInstance) else target)
-        overrides = target.overrides if isinstance(target, _SchemaInstance) else {}
+        overrides: Mapping[str, Override] = target.overrides if isinstance(target, _SchemaInstance) else {}
         if schema in seen:
             return
         seen.add(schema)
@@ -4349,10 +4390,9 @@ def _collect_peach_relations(
                     length_type=alternative.peach_attributes.get("lengthType"),
                 )
             else:
-                if isinstance(alternative, SchemaResult):
-                    _collect_peach_length_relation(
-                        alternative.length, path, alternative.name, "size", relations, source_scope,
-                    )
+                _collect_peach_length_relation(
+                    alternative.length, path, alternative.name, "size", relations, source_scope,
+                )
                 _collect_peach_relations(alternative, alternative_path, relations)
         return
 
@@ -4484,7 +4524,7 @@ def _apply_peach_result_paths(
         add_emitted(emitted_path)
         node_paths.update((path, reference_path))
         if isinstance(node, SchemaResult):
-            scope_tokens[reference_path] = node._computed_scope_tokens
+            scope_tokens[reference_path] = node.computed_scope_tokens
             if node.packet_union is not None:
                 union = node.fields[node.packet_union]
                 if isinstance(union, UnionResult):
@@ -4541,7 +4581,7 @@ def _apply_peach_result_paths(
                 compute_scope=compute_scope,
                 emitted_path=emitted_path + (element_name,),
             )
-        elif isinstance(node, FieldResult):
+        else:
             if node.path is not None:
                 field_aliases[node.path] = emitted_path
             physical_field_paths[reference_path] = emitted_path
@@ -4601,14 +4641,7 @@ def _apply_peach_result_paths(
     for computed_value, field_path, argument_scope in computed_fields:
         resolved: list[tuple[str, ...]] = []
         for argument in computed_value.args:
-            argument_path = _computed_argument_path(argument, argument_scope)
-            if isinstance(argument, ComputedReference) and argument._scope_token is not None:
-                scope = argument_scope[:-argument._scope_up] if argument._scope_up else argument_scope
-                if not any(token is argument._scope_token for token in scope_tokens.get(scope, ())):
-                    raise ValueError(
-                        f"cannot resolve computed argument {'.'.join(argument_path)!r}: "
-                        "declaration scope is absent from the target model"
-                    )
+            argument_path = _computed_argument_path(argument, argument_scope, scope_tokens)
             if argument_path not in node_paths:
                 raise ValueError(
                     f"cannot resolve computed argument {'.'.join(argument_path)!r}: "
@@ -4910,9 +4943,7 @@ def _resolve_peach_reference(
 ) -> tuple[str, ...]:
     if isinstance(reference, FieldReference):
         parts = tuple(reference.name.split("."))
-        if reference._scope_up:
-            container_path = container_path[:-reference._scope_up]
-        return parts if reference.absolute else container_path + parts
+        return parts if reference.absolute else reference.enclosing_scope(container_path) + parts
     return container_path + tuple(reference.split("."))
 
 
@@ -5219,17 +5250,10 @@ def _append_script_fixup(
 def _computed_argument_path(
     argument: object,
     container_path: tuple[str, ...],
+    scope_tokens: Mapping[tuple[str, ...], tuple[object, ...]] | None = None,
 ) -> tuple[str, ...]:
     if isinstance(argument, ComputedReference):
-        if argument._detached:
-            raise ValueError(
-                f"cannot resolve computed argument {'.'.join(argument.path)!r}: "
-                "reference belongs to a detached schema instance"
-            )
-        if argument._scope_up > len(container_path):
-            raise ValueError("computed argument scope lies outside the target model")
-        scope = container_path[:-argument._scope_up] if argument._scope_up else container_path
-        return scope + argument.path
+        return argument.resolve_path(container_path, scope_tokens)
     if isinstance(argument, MemberRef):
         return container_path + argument.path
     if isinstance(argument, Field):
@@ -5264,7 +5288,7 @@ def _common_path_prefix(paths: tuple[tuple[str, ...], ...]) -> tuple[str, ...]:
 
 def _capture_literal(value: object, name: str, *, context: str = "computed") -> ast.expr:
     if value is None or type(value) in (bool, int, float, str, bytes):
-        return ast.Constant(value=value)
+        return ast.Constant(value=cast(ScalarValue | None, value))
     if type(value) is tuple:
         return ast.Tuple(
             elts=[_capture_literal(item, name, context=context) for item in cast(tuple[object, ...], value)],
@@ -5276,6 +5300,14 @@ def _capture_literal(value: object, name: str, *, context: str = "computed") -> 
     )
 
 
+class _ExceptionEntry(Protocol):
+    """Fields used from CPython's exception table, absent from the dis stubs."""
+
+    start: int
+    end: int
+    target: int
+
+
 def _computed_global_names(code: CodeType) -> Iterator[str]:
     instructions = tuple(dis.get_instructions(code))
     # LOAD_NAME checks a class namespace first, then falls back to globals.
@@ -5284,7 +5316,7 @@ def _computed_global_names(code: CodeType) -> Iterator[str]:
     assigned: dict[int, frozenset[str]] = {0: frozenset()} if instructions else {}
     pending = [0] if instructions else []
     jumps = set(dis.hasjrel) | set(dis.hasjabs) | set(getattr(dis, "hasjump", ()))
-    handlers = tuple(dis.Bytecode(code).exception_entries)
+    handlers: tuple[_ExceptionEntry, ...] = tuple(getattr(dis.Bytecode(code), "exception_entries"))
 
     def merge(index: int, names: frozenset[str]) -> None:
         previous = assigned.get(index)
@@ -5540,14 +5572,12 @@ class _ComputedAnnotationRemover(ast.NodeTransformer):
             ), node)
         if isinstance(node.target, ast.Attribute):
             return ast.copy_location(ast.Expr(value=node.target.value), node)
-        if isinstance(node.target, ast.Subscript):
-            # Annotation-only targets evaluate the container and indices, but
-            # never call __getitem__ or assign a value to the target.
-            return [
-                ast.copy_location(ast.Expr(value=node.target.value), node),
-                ast.copy_location(ast.Expr(value=self._annotation_index(node.target.slice)), node),
-            ]
-        return node
+        # Annotation-only subscripts evaluate the container and indices, but
+        # never call __getitem__ or assign a value to the target.
+        return [
+            ast.copy_location(ast.Expr(value=node.target.value), node),
+            ast.copy_location(ast.Expr(value=self._annotation_index(node.target.slice)), node),
+        ]
 
     def _annotation_index(self, node: ast.expr) -> ast.expr:
         if isinstance(node, ast.Slice):
@@ -5946,7 +5976,7 @@ def _optional_internal_name(name: str) -> str:
 def _optional_empty_name(
     element: FieldResult | SchemaResult | UnionResult | ArrayResult,
 ) -> str:
-    used = (
+    used: set[str] = (
         {alternative.name for alternative in element.alternatives}
         if isinstance(element, UnionResult)
         else set()
@@ -5995,7 +6025,7 @@ def _peach_optional_condition(
             return f"({render(operand.left)} {operand.operation} {render(operand.right)})"
         if isinstance(operand, FieldReference):
             references.append(operand)
-            if operand._value_kind == "decimal_string":
+            if operand.value_kind == "decimal_string":
                 return "int(value.rstrip('\\0'))"
             return (
                 f"{operand.value_cast}(value)"
@@ -6570,7 +6600,7 @@ def _evaluate_block(
     return SchemaResult(
         "Block",
         MappingProxyType(fields),
-        _computed_scope_tokens=(block._scope_token,),
+        _computed_scope_tokens=block.computed_scope_tokens,
         length=(
             _evaluate_length(block.length_spec, parent_overrides if parent_overrides is not None else overrides)
             if block.length_spec is not None
@@ -6786,7 +6816,7 @@ def _evaluate_length(
     overrides: Mapping[str, Override],
 ) -> int | FieldReference | ExprResult:
     value = _evaluate_length_value(length, overrides)
-    if isinstance(value, bool) or not isinstance(value, (int, FieldReference, ExprResult)):
+    if not isinstance(value, (FieldReference, ExprResult)) and not _is_integer(value):
         raise TypeError("a length or count must be an int, not bool or another scalar type")
     if isinstance(value, int) and value < 0:
         raise ValueError("a length or count must be non-negative")
@@ -6826,14 +6856,12 @@ def _validate_integer_length_expression(value: EvaluatedExprOperand) -> None:
                 if value.operation in ("<<", ">>") and divisor < 0:
                     raise ValueError("a length expression cannot use a negative shift count")
     elif isinstance(value, FieldReference):
-        if value._value_kind in ("string", "str", "blob", "bytes", "double"):
+        if value.value_kind in ("string", "str", "blob", "bytes", "double"):
             raise TypeError(
                 f"a length must reference an integer field: {value.name!r} "
-                f"has type {value._value_kind!r}"
+                f"has type {value.value_kind!r}"
             )
-    elif (
-        isinstance(value, bool) or not isinstance(value, int)
-    ):
+    elif not _is_integer(value):
         raise TypeError("a length expression must use integer constants")
 
 
@@ -7063,7 +7091,7 @@ def _evaluate_member_ref(
                     f"cannot resolve referenced field {member.name!r}: "
                     "replacement target is not a scalar field"
                 )
-            member = bound
+            member = cast(MemberRef[ScalarValue], bound)
     name = member.path[-1]
     override = (
         member.instance.overrides.get(name)

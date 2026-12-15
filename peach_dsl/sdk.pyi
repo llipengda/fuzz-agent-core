@@ -30,6 +30,7 @@ class NodeType(IntFlag):
     MUTABLE = 2
     REPEATABLE = 4
     OPTIONAL = 8
+    DERIVED = 16
 
 T = TypeVar("T")
 T_co = TypeVar("T_co", covariant=True)
@@ -514,6 +515,7 @@ class ArrayResult:
     path: str | None
     _dsl_path: str | None
     _xml_paths: bool
+    optional: bool
 class OptionalResult:
     name: str
     element: FieldResult | SchemaResult | UnionResult | ArrayResult
@@ -526,6 +528,8 @@ class OptionalResult:
 SchemaInput = type[Schema] | Schema | SchemaUnion | NamedUnion
 EvaluationResult = SchemaResult | UnionResult
 ResultMember = FieldResult | SchemaResult | UnionResult | ArrayResult | OptionalResult
+def evaluate_schema_tree(target: SchemaInput) -> EvaluationResult:
+    """Evaluate a diagnostic tree with DSL paths before mapping to XML instances."""
 def evaluate_schema(target: SchemaInput, *, name: str | None = None, include_header: bool = True) -> EvaluationResult:
     """Evaluate rooted instance paths; array items use name[] patterns."""
 def get_node_types(target: SchemaInput, *, name: str | None = None, include_header: bool = True) -> list[tuple[NodeType, str]]:

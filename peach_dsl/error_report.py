@@ -30,8 +30,8 @@ from .sdk import (
     SchemaInput,
     SchemaResult,
     UnionResult,
-    _evaluate_schema,
     evaluate_schema,
+    evaluate_schema_tree,
 )
 
 
@@ -349,7 +349,7 @@ def format_dsl_error_reports(
 ) -> str:
     """Convert Peach cracking trees into compact DSL-oriented trees."""
 
-    result = _evaluate_schema(target)
+    result = evaluate_schema_tree(target)
     members = _result_members_by_path(result)
     packet_unions = _packet_union_names(result)
     lines = [f"DSL-REPORT v1 logs={len(report_texts)}"]

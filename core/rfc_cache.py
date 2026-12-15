@@ -1,7 +1,7 @@
 """Run-local reuse of exact queries against one immutable RFC index."""
 
 from collections import OrderedDict
-from collections.abc import Iterable, Iterator
+from collections.abc import Generator, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from threading import Lock
@@ -9,6 +9,7 @@ from threading import Lock
 from langchain_core.callbacks import CallbackManagerForRetrieverRun
 from langchain_core.documents import Document
 from langchain_core.retrievers import BaseRetriever
+from langchain_core.runnables import RunnableConfig
 from pydantic import Field, PrivateAttr
 
 
@@ -29,7 +30,7 @@ class QueryCachedRetriever(BaseRetriever):
                 return self._cache[query]
             pending = self._pending.get(query)
             if pending is None:
-                pending = Future()
+                pending = Future[list[Document] | None]()
                 self._pending[query] = pending
                 owner = True
             else:
@@ -38,7 +39,7 @@ class QueryCachedRetriever(BaseRetriever):
             return None if speculative else pending.result()
 
         try:
-            config = {"callbacks": run_manager.get_child()} if run_manager else None
+            config: RunnableConfig | None = {"callbacks": run_manager.get_child()} if run_manager else None
             docs = self.delegate.invoke(query, config=config)
             snapshot = [doc.model_copy(deep=True) for doc in docs]
         except BaseException as error:
@@ -68,7 +69,7 @@ class QueryCachedRetriever(BaseRetriever):
                 return [doc.model_copy(deep=True) for doc in docs]
 
     @contextmanager
-    def warm_queries(self, queries: Iterable[str]) -> Iterator[None]:
+    def warm_queries(self, queries: Iterable[str]) -> Generator[None, None, None]:
         """Use idle time during shared-model generation, without editing agent input."""
         executor = ThreadPoolExecutor(max_workers=2)
         try:

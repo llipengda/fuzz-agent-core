@@ -155,7 +155,7 @@ def assessment_notes(packet: PacketMutatorPlan) -> str:
                       else field.get("operations", []))
         if not isinstance(operations, list):
             raise ValueError("saved assessment operations must be a JSON array")
-        for operation in operations:
+        for operation in cast(list[object], operations):
             operation = _text(operation, "operation")
             if field.get("generate") is True and (target, operation) in retained:
                 notes.append(f"{target} [{operation}]: {_text(field.get('reason'), 'reason')}")

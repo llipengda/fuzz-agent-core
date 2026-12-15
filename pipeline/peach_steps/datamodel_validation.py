@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-from typing import cast
+from typing import TypeGuard
 
 from prompts import join_prompt_sections
 from prompts import common as common_prompts
@@ -15,16 +15,25 @@ _PEACH_DSL_GUIDE = Path(__file__).parents[2].resolve() / "agent-reference" / "pe
 _PEACH_SDK_GUIDE = _PEACH_DSL_GUIDE.with_name("llm-peach-sdk.md")
 
 
+def _is_json_object(value: object) -> TypeGuard[dict[str, object]]:
+    # json.loads guarantees that all object keys are strings.
+    return isinstance(value, dict)
+
+
+def _is_json_array(value: object) -> TypeGuard[list[object]]:
+    return isinstance(value, list)
+
+
 def _diagnosis_issues(path: Path) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
     raw: object = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(raw, dict) or raw.get("status") != "ok" or not isinstance(raw.get("issues"), list):
+    issues = raw.get("issues") if _is_json_object(raw) and raw.get("status") == "ok" else None
+    if not _is_json_array(issues):
         raise ValueError("DataModel diagnosis must contain status=ok and an issues array")
     custom: list[dict[str, object]] = []
     dsl: list[dict[str, object]] = []
-    for value in raw["issues"]:
-        if not isinstance(value, dict):
+    for issue in issues:
+        if not _is_json_object(issue):
             raise ValueError("DataModel diagnosis issue must be an object")
-        issue = cast(dict[str, object], value)
         kind = issue.get("error_type", "datamodel")  # Existing reports remain usable.
         if kind not in {"datamodel", "custom_data_element"}:
             raise ValueError(f"Unknown DataModel diagnosis error_type: {kind}")
@@ -41,12 +50,13 @@ def _custom_repair_files(issues: list[dict[str, object]], source_dir: Path) -> t
     files: list[Path] = []
     for issue in issues:
         locations = issue.get("locations")
-        if not isinstance(locations, list) or not locations:
+        if not _is_json_array(locations) or not locations:
             raise ValueError("Custom DataElement diagnosis needs source locations")
         for location in locations:
-            if not isinstance(location, dict) or not isinstance(location.get("source_file"), str):
+            source_file = location.get("source_file") if _is_json_object(location) else None
+            if not isinstance(source_file, str):
                 raise ValueError("Custom DataElement location needs source_file")
-            path = Path(location["source_file"])
+            path = Path(source_file)
             if path.parent == Path("."):
                 path = root / path
             path = path.resolve()
@@ -63,7 +73,7 @@ def _reusable_diagnosis(path: Path) -> bool:
     except (FileNotFoundError, json.JSONDecodeError):
         return False
     return (
-        isinstance(report, dict)
+        _is_json_object(report)
         and report.get("status") == "ok"
         and not report.get("custom_type_repair_applied")
     )
@@ -223,14 +233,17 @@ class DatamodelValidationSteps(PeachStepMixin):
         targets = _custom_repair_files(issues, source_dir)
         manifest_path = source_dir / "manifest.json"
         raw: object = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if not isinstance(raw, list) or not raw:
+        if not _is_json_array(raw) or not raw:
             raise ValueError("Custom DataElement manifest must be a nonempty array")
         expected: list[dict[str, str]] = []
         for entry in raw:
-            keys = ("wire_type", "element_name", "class_name")
-            if not isinstance(entry, dict) or not all(isinstance(entry.get(key), str) and entry[key] for key in keys):
-                raise ValueError("Invalid custom DataElement manifest entry")
-            expected.append({key: entry[key] for key in keys})
+            record: dict[str, str] = {}
+            for key in ("wire_type", "element_name", "class_name"):
+                value = entry.get(key) if _is_json_object(entry) else None
+                if not isinstance(value, str) or not value:
+                    raise ValueError("Invalid custom DataElement manifest entry")
+                record[key] = value
+            expected.append(record)
         selected_report = diagnosis_path.with_name("datamodel_custom_type_diagnosis.json")
         selected_report.write_text(json.dumps({"status": "ok", "issues": issues}, ensure_ascii=False, indent=2), encoding="utf-8")
         agent = build_agent_graph(
