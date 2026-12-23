@@ -278,13 +278,15 @@ class BoundSizedType(Generic[T]):
                  token: bool | None = None, value_type: str | None = None) -> Field[T]: ...
 
 
+class _TextField(Field[T_co]): ...
+
 class BoundStringType(BoundSizedType[str]):
     def __call__(self, value: ScalarInput[str] | None = None, *, constraint: ConstraintInput[str] | None = None,
                  field_id: str | None = None,
                  length_type: str | None = None, mutable: bool | None = None,
                  token: bool | None = None, value_type: str | None = None,
                  type: StringEncoding | None = None, null_terminated: bool | None = None,
-                 pad_character: str | None = None) -> Field[str]: ...
+                 pad_character: str | None = None) -> _TextField[str]: ...
 
 
 class BoundDecimalStringType(BoundSizedType[int]):
@@ -293,7 +295,7 @@ class BoundDecimalStringType(BoundSizedType[int]):
                  length_type: str | None = None, mutable: bool | None = None,
                  token: bool | None = None, value_type: str | None = None,
                  type: StringEncoding | None = None, null_terminated: bool | None = None,
-                 pad_character: str | None = None) -> Field[int]: ...
+                 pad_character: str | None = None) -> _TextField[int]: ...
 
 
 class SizedType(Generic[T]):
@@ -307,7 +309,7 @@ class StringType(SizedType[str]):
                  field_id: str | None = None, length_type: str | None = None,
                  mutable: bool | None = None, token: bool | None = None,
                  value_type: str | None = None, type: StringEncoding | None = None,
-                 null_terminated: bool | None = None, pad_character: str | None = None) -> Field[str]: ...
+                 null_terminated: bool | None = None, pad_character: str | None = None) -> _TextField[str]: ...
 
 
 class DecimalStringType(ScalarType[int]):
@@ -317,7 +319,7 @@ class DecimalStringType(ScalarType[int]):
                  field_id: str | None = None, length_type: str | None = None,
                  mutable: bool | None = None, token: bool | None = None,
                  value_type: str | None = None, type: StringEncoding | None = None,
-                 null_terminated: bool | None = None, pad_character: str | None = None) -> Field[int]: ...
+                 null_terminated: bool | None = None, pad_character: str | None = None) -> _TextField[int]: ...
 
 
 class _SchemaInstance(ComputedArgument[bytearray]):
@@ -334,6 +336,8 @@ class SchemaMeta(type):
 
 class Schema(_SchemaInstance, metaclass=SchemaMeta):
     """Base class for a named binary structure."""
+    __xml_element__: object | None
+    overrides: Mapping[str, Override]
     def __or__(self, other: type[Schema] | SchemaUnion) -> SchemaUnion: ...
 
 
@@ -452,6 +456,35 @@ class BlockType:
     def __getitem__(self, length: Length) -> BoundBlockType: ...
 
 
+class _XmlDecorator:
+    def __call__(self, schema: type[S], /) -> S: ...
+
+class _XmlElement:
+    @overload
+    def __call__(self, schema: type[S], /) -> S: ...
+    @overload
+    def __call__(self, name: str | None = None, /, *, ns: str | None = None, field_id: str | None = None, mutable: bool | None = None) -> _XmlDecorator: ...
+    def __getitem__(self, length: Length) -> _XmlElement: ...
+
+class _XmlDocument:
+    def __getitem__(self, length: Length) -> _XmlDocument: ...
+    def __call__(self) -> _XmlOpaque: ...
+
+class _XmlOpaque:
+    """An empty element or a dynamic document without addressable children."""
+
+class _XmlNamespace:
+    Element: _XmlElement
+    Document: _XmlDocument
+    @overload
+    def Attribute(self, field: _TextField[T], /, *, ns: str | None = None) -> Field[T]: ...
+    @overload
+    def Attribute(self, name: str, field: _TextField[T], /, *, ns: str | None = None) -> Field[T]: ...
+    def CDATA(self, field: _TextField[str], /) -> Field[str]: ...
+    def Empty(self, name: str | None = None, /, *, ns: str | None = None) -> _XmlOpaque: ...
+
+XML: _XmlNamespace
+
 class FlagsLayout:
     @property
     def storage(self) -> ScalarType[int]: ...
@@ -483,6 +516,8 @@ class ExprResult:
     left: int | float | str | bytes | bool | FieldReference | ExprResult
     right: int | float | str | bytes | bool | FieldReference | ExprResult
 class FieldResult:
+    @property
+    def xml_wrapped(self) -> bool: ...
     name: str
     kind: str
     fixed: Fixed[ScalarValue] | None

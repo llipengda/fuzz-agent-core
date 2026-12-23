@@ -435,6 +435,82 @@ with the standard DSL elements instead. The first field argument is a value or
 `fixed(value)`. Extra attributes may be `str`, `int`, `float`, or `bool`;
 `name` is reserved.
 
+## XML models
+
+Use a static element when the wire format specifies the child structure. A
+decorated nested class binds automatically. A top-level declaration is a
+callable Schema instance, so the same declaration can be used in multiple
+fields with independent overrides.
+
+```python
+from peach_dsl import XML, DecimalString, Int16, Schema, String, fixed
+
+
+@XML.Element("filter")
+class Filter(Schema):
+    filter_type = XML.Attribute("type", String("subtree"))
+    interfaces = XML.Empty()
+
+
+class Packet(Schema):
+    size = Int16(endian="big")
+
+    @XML.Element[size]("rpc")
+    class rpc(Schema):
+        message_id = XML.Attribute("message-id", DecimalString(101))
+
+        @XML.Element
+        class get(Schema):
+            filter = Filter()
+
+    end = String(fixed("!"))
+
+
+ROOT = Packet
+```
+
+The size covers all encoded XML bytes, including markup. The example accepts
+`<rpc message-id="123"><get><filter type="subtree"><interfaces /></filter></get></rpc>`
+between the length and the final exclamation mark. A final element can use the
+remaining input. Prefer a length for embedded documents. The compiler also
+accepts a decorated declaration as ROOT and adds a physical `value` root below
+the DataModel. Do not use an overridden instance as ROOT.
+
+- `@XML.Element` defaults to the class name. Use `@XML.Element("get-config")`
+  for a different wire name, and `@XML.Element[n]` or `@XML.Element[n]("tag")`
+  for a byte boundary. Only the outer element can have a size. Optional
+  keywords are `ns`, `field_id` and `mutable`.
+- `XML.Attribute(String())` defaults to the Python field name.
+  `XML.Attribute("id", DecimalString())` keeps the logical integer type.
+  Put fixed values, constraints, field IDs and mutability on the inner field.
+  Override values with `Filter(filter_type="xpath")`. A replacement field must
+  keep the original text type. Attributes match by local name and namespace.
+- Declare ordinary text with `String()` or `DecimalString()`. Use
+  `code = XML.CDATA(String())` for CDATA. Declare content in wire order.
+  Adjacent ordinary text fields have no reliable boundary. A fixed text width
+  measures decoded content, excluding markup and entity spelling.
+- `XML.Empty()` and `XML.Empty("name", ns=uri)` represent empty tags without
+  attributes. For an attribute-only tag use a decorated class.
+- Specify `ns` on each namespaced element or attribute, for example
+  `@XML.Element("soap:Body", ns=SOAP_NS)`. A qualified name requires a URI.
+  Namespace declarations are generated automatically. Namespaced attributes
+  need a prefix. Wire names never become Python path segments.
+- For an unknown single-root UTF-8 document use `body = XML.Document()` or
+  `body = XML.Document[size]()` inside an ordinary Schema. These emit a String
+  with the Xml analyzer. They expose no static child paths. Static XML does
+  not support dynamic subtrees, Arrays, Optional, Union, or binary fields.
+  Keep framing fields outside XML. XML children cannot drive size/count
+  relations. Use a plain enclosing Schema for packet-level alternatives.
+- Access `Packet().rpc.message_id` as an integer reference and
+  `Packet().rpc.get.filter.filter_type` as a string reference. Attribute and
+  CDATA values have a generated `.value` child in physical Peach paths.
+  DSL references and diagnostics omit that child. A user-declared field
+  called `value` remains visible.
+- The validator requires full input consumption and byte equality. The
+  serializer can normalize indentation, quotes, attribute order, namespace
+  prefixes and `<tag/>` versus `<tag />`. Check representative samples before
+  relying on a model. Use an SDK with static XmlElement cracking support.
+
 ## Composition
 
 ### Reusable schemas and overrides

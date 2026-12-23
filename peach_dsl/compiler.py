@@ -162,6 +162,8 @@ def _module_schema_classes(module: ModuleType) -> tuple[type[Schema], ...]:
     seen: set[type[Schema]] = set()
 
     def collect(value: object) -> None:
+        if isinstance(value, Schema) and value.__xml_element__ is not None:
+            value = type(value)
         if (
             not isinstance(value, type)
             or not issubclass(value, Schema)
@@ -344,13 +346,22 @@ def _load_entry(entry: Path) -> ModuleType:
     return module
 
 
+def _module_root(module: ModuleType) -> object:
+    root = getattr(module, "ROOT", None)
+    if isinstance(root, Schema) and root.__xml_element__ is not None:
+        if root.overrides:
+            raise DSLValidationError("ROOT must be an XML declaration without instance overrides")
+        return type(root)
+    return root
+
+
 def load_dsl_root(entry: Path) -> type[Schema]:
     """Validate an entry module and return its exported root Schema class."""
 
     entry = entry.resolve()
     validate_dsl_dependencies(entry)
     module = _load_entry(entry)
-    root_schema = getattr(module, "ROOT", None)
+    root_schema = _module_root(module)
     if not isinstance(root_schema, type) or not issubclass(root_schema, Schema):
         raise DSLValidationError(f"{entry} must export ROOT as a Schema class")
     return root_schema
@@ -391,7 +402,7 @@ def compile_entry(
         raise DSLValidationError(f"DSL entry does not exist: {entry}")
     validate_dsl_dependencies(entry)
     module = _load_entry(entry)
-    root_schema = getattr(module, "ROOT", None)
+    root_schema = _module_root(module)
     if not isinstance(root_schema, type) or not issubclass(root_schema, Schema):
         raise DSLValidationError(f"{entry} must export ROOT as a Schema class")
 

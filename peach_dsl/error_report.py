@@ -318,8 +318,12 @@ def attach_report(result: EvaluationResult, report_text: str) -> EvaluatedReport
             "bit", "double", "string", "str", "decimal_string", "blob", "bytes",
         ))
     )
+    wrappers = frozenset(
+        path for path, member in _result_path_members(result)
+        if isinstance(member, FieldResult) and member.xml_wrapped
+    )
     parsed = parse_peach_report(report_text)
-    bound_roots = tuple(_bind_node(root, (), paths, scalar_paths) for root in parsed.roots)
+    bound_roots = tuple(_bind_node(root, (), paths, scalar_paths, wrappers) for root in parsed.roots)
     bound_report = PeachReport(
         roots=bound_roots,
         byte_mismatch=parsed.byte_mismatch,
@@ -779,14 +783,16 @@ def _result_path_members(
 
 def _bind_node(
     node: ReportNode, ancestors: tuple[str, ...], paths: tuple[str, ...],
-    scalar_paths: frozenset[str],
+    scalar_paths: frozenset[str], wrappers: frozenset[str],
+    wrapper_path: str | None = None,
 ) -> ReportNode:
     names = ancestors + (node.name,)
     candidates = paths
     if node.kind in ("DataModel", "Block", "Choice", "Array", "Optional", "Flags"):
         # Compiler-created containers may share a name with a scalar field.
         candidates = tuple(path for path in paths if path not in scalar_paths)
-    path = _best_dsl_path(names, candidates)
+    path = wrapper_path if wrapper_path is not None and node.name == "value" else _best_dsl_path(names, candidates)
+    child_wrapper = path if node.kind in ("XmlAttribute", "XmlCharacterData") and path in wrappers else None
     return ReportNode(
         kind=node.kind,
         name=node.name,
@@ -807,7 +813,7 @@ def _bind_node(
         failed=node.failed,
         succeeded=node.succeeded,
         dsl_path=path,
-        children=tuple(_bind_node(child, names, paths, scalar_paths) for child in node.children),
+        children=tuple(_bind_node(child, names, paths, scalar_paths, wrappers, child_wrapper) for child in node.children),
     )
 
 

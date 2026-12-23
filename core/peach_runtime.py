@@ -60,13 +60,16 @@ def _nlog_config(log_dir: Path) -> str:
 '''
 
 
-def _stage_datamodel(source: Path, runtime: Path) -> None:
+def _stage_datamodel(source: Path, runtime: Path) -> bool:
     """Resolve each local Include beside its source, without editing source XML."""
     staged: dict[Path, Path] = {source.resolve(): runtime / "datamodel.xml"}
     complete: set[Path] = set()
     active: set[Path] = set()
 
+    static_xml = False
+
     def stage(original: Path) -> Path:
+        nonlocal static_xml
         original = original.resolve()
         destination = staged.setdefault(original, runtime / "Included" / f"{len(staged)}_{original.name}")
         if original in active:
@@ -77,6 +80,8 @@ def _stage_datamodel(source: Path, runtime: Path) -> None:
         document = minidom.parse(str(original))
         for element in document.getElementsByTagName("*"):
             tag = element.localName or element.tagName
+            if tag == "XmlElement":
+                static_xml = True
             if tag == "Include" and element.hasAttribute("src"):
                 include = Path(element.getAttribute("src").replace("file:", ""))
                 if not include.is_absolute():
@@ -95,6 +100,32 @@ def _stage_datamodel(source: Path, runtime: Path) -> None:
         return destination
 
     stage(source)
+    return static_xml
+
+
+def _check_static_xml(runtime: Path) -> None:
+    """Old SDKs can load XmlElement PITs but treat the entire input as text."""
+    with tempfile.TemporaryDirectory(prefix="xml-check-") as directory:
+        probe = Path(directory)
+        pit = probe / "check.xml"
+        pit.write_text(
+            '<Peach><DataModel name="Check"><XmlElement name="root" elementName="r">'
+            '<String name="body"/></XmlElement></DataModel></Peach>', encoding="utf-8",
+        )
+        seeds = probe / "seeds"
+        seeds.mkdir()
+        (seeds / "xml-check").write_bytes(b"<r>ok</r>")
+        result = subprocess.run(
+            ["dotnet", "Peach.LLM.Validations.DataModel.dll", str(pit), "Check", str(seeds)],
+            cwd=runtime, env={**os.environ, "PEACH_LOG_DIR": directory},
+            capture_output=True, text=True, timeout=30,
+        )
+        if result.returncode or "[PASS] 001/001 tests passed." not in result.stdout:
+            raise RuntimeError(
+                "Peach SDK failed the static XmlElement round-trip check. "
+                "Run ./setup.sh with an llm-peach checkout supporting XmlElement.Crack(). "
+                + (result.stderr or result.stdout).strip()
+            )
 
 
 @contextmanager
@@ -122,8 +153,9 @@ def runtime_directory(
                     assembly.unlink()
         for plugin in plugins:
             shutil.copy2(_require_file(plugin, "Protocol plugin"), plugin_dir / plugin.name)
+        static_xml = False
         if datamodel is not None:
-            _stage_datamodel(_require_file(datamodel, "DataModel"), runtime)
+            static_xml = _stage_datamodel(_require_file(datamodel, "DataModel"), runtime)
             fixup = datamodel.with_name("python_fixup.py")
             if fixup.is_file():
                 shutil.copy2(fixup, runtime / fixup.name)
@@ -137,6 +169,8 @@ def runtime_directory(
             elif local.exists():
                 local.unlink()
             local.symlink_to(target.resolve(), target_is_directory=True)
+        if static_xml:
+            _check_static_xml(runtime)
         yield runtime
 
 

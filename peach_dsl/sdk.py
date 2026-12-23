@@ -1552,6 +1552,7 @@ class _SchemaInstance:
     """Concrete Schema reference with scalar or nested-Schema overrides."""
 
     __schema_fields__: Mapping[str, SchemaMember]
+    __xml_length__: Length | None = None
     overrides: Mapping[str, Override]
 
     def __init__(
@@ -1581,6 +1582,7 @@ class _SchemaInstance:
 
     def clone_unbound(self) -> Self:
         clone = object.__new__(type(self))
+        clone.__xml_length__ = self.__xml_length__
         clone.overrides = self.overrides
         clone._root = clone
         clone._path = ()
@@ -1590,6 +1592,7 @@ class _SchemaInstance:
         self, container: _SchemaInstance, path: tuple[str, ...]
     ) -> Self:
         clone = object.__new__(type(self))
+        clone.__xml_length__ = self.__xml_length__
         clone.overrides = self.overrides
         clone._root = container.binding_root
         clone._path = path
@@ -2200,6 +2203,8 @@ def _bind_schema_member_references(
 ) -> SchemaMember:
     """Bind references captured inside Block, Array, and Optional declarations."""
 
+    if isinstance(member, _SchemaInstance) and member.__xml_length__ is not None:
+        member.__xml_length__ = _bind_nested_length(member.__xml_length__, bindings)
     if isinstance(member, Field):
         options = dict(member.options)
         changed = False
@@ -2390,10 +2395,120 @@ class SchemaMeta(type):
 
 
 class Schema(_SchemaInstance, metaclass=SchemaMeta):
+    __xml_element__: _XmlSpec | None = None
     __schema_fields__: Mapping[str, SchemaMember]
     __flags_layout__: FlagsLayout | None = None
     __schema_defaults__: SchemaDefaults
     __packet_union__: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _XmlSpec:
+    tag: Literal["XmlElement", "XmlAttribute", "XmlCharacterData", "Document"]
+    name: str | None = None
+    ns: str | None = None
+    field_id: str | None = None
+    mutable: bool | None = None
+
+    def attributes(self, fallback: str) -> dict[str, str]:
+        if self.tag == "XmlCharacterData":
+            return {}
+        name = fallback if self.name is None else self.name
+        parts = name.split(":")
+        if len(parts) > 2 or not all(re.fullmatch(r"[^\W\d][\w.\-]*", part) for part in parts):
+            raise ValueError(f"invalid XML qualified name {name!r}")
+        prefix = parts[0] if len(parts) == 2 else ""
+        if prefix and not self.ns:
+            raise ValueError(f"XML name {name!r} needs a namespace URI")
+        if prefix == "xmlns" or name == "xmlns" or self.ns == "http://www.w3.org/2000/xmlns/":
+            raise ValueError("namespace declarations are managed by XML.Element")
+        if (prefix == "xml") != (self.ns == "http://www.w3.org/XML/1998/namespace"):
+            raise ValueError("the xml prefix requires its reserved namespace")
+        if self.tag == "XmlAttribute" and self.ns and not prefix:
+            raise ValueError("a namespaced XML attribute requires a prefix")
+        attrs = {"attributeName" if self.tag == "XmlAttribute" else "elementName": name}
+        if self.ns:
+            attrs["ns"] = self.ns
+        if self.field_id is not None:
+            attrs["fieldId"] = self.field_id
+        if self.mutable is not None:
+            attrs["mutable"] = _peach_bool(self.mutable)
+        return attrs
+
+
+@dataclass(frozen=True)
+class _XmlDecorator:
+    spec: _XmlSpec
+    length: Length | None
+
+    def __call__(self, schema: type[S]) -> S:
+        if schema.__flags_layout__ or schema.__packet_union__:
+            raise TypeError("XML.Element cannot decorate Flags or PacketUnion")
+        spec = self.spec if self.spec.name is not None else replace(self.spec, name=schema.__name__)
+        spec.attributes(schema.__name__)
+        schema.__xml_element__ = spec
+        schema.__xml_length__ = self.length
+        # Like @Flags, a schema instance is both a descriptor and a reusable constructor.
+        return schema()
+
+
+@dataclass(frozen=True)
+class _XmlElement:
+    length: Length | None = None
+
+    def __getitem__(self, length: Length) -> _XmlElement:
+        return _XmlElement(length)
+
+    def __call__(
+        self, name: str | type[S] | None = None, /, *, ns: str | None = None,
+        field_id: str | None = None, mutable: bool | None = None,
+    ) -> S | _XmlDecorator:
+        if isinstance(name, type):
+            return _XmlDecorator(_XmlSpec("XmlElement"), self.length)(name)
+        return _XmlDecorator(_XmlSpec("XmlElement", name, ns, field_id, mutable), self.length)
+
+
+@dataclass(frozen=True)
+class _XmlDocument:
+    length: Length | None = None
+
+    def __getitem__(self, length: Length) -> _XmlDocument:
+        return _XmlDocument(length)
+
+    def __call__(self) -> Field[str]:
+        return Field("string", type="utf8", length=self.length, xml=_XmlSpec("Document"))
+
+
+class _XmlNamespace:
+    Element = _XmlElement()
+    Document = _XmlDocument()
+
+    @staticmethod
+    def Attribute(
+        name: str | Field[T], field: Field[T] | None = None, /, *, ns: str | None = None,
+    ) -> Field[T]:
+        if isinstance(name, Field):
+            if field is not None:
+                raise TypeError("XML.Attribute accepts one field")
+            field, attr_name = name, None
+        else:
+            attr_name = name
+        if not isinstance(field, Field) or field.kind not in ("string", "decimal_string") or "xml" in field.options:
+            raise TypeError("XML.Attribute requires String or DecimalString")
+        return Field(field.kind, xml=_XmlSpec("XmlAttribute", attr_name, ns), **field.options)
+
+    @staticmethod
+    def CDATA(field: Field[str], /) -> Field[str]:
+        if field.kind != "string" or "xml" in field.options:
+            raise TypeError("XML.CDATA requires String")
+        return Field(field.kind, xml=_XmlSpec("XmlCharacterData"), **field.options)
+
+    @staticmethod
+    def Empty(name: str | None = None, /, *, ns: str | None = None) -> Field[str]:
+        return Field("xml_empty", xml=_XmlSpec("XmlElement", name, ns))
+
+
+XML = _XmlNamespace()
 
 
 def PacketUnion(schema: type[S]) -> type[S]:
@@ -2581,6 +2696,11 @@ class FieldResult:
     _dsl_path: str | None = dataclass_field(default=None, repr=False, compare=False)
     _xml_paths: bool = dataclass_field(default=False, repr=False, compare=False)
     definition: AnyField | None = dataclass_field(default=None, compare=False, repr=False)
+    xml: _XmlSpec | None = dataclass_field(default=None, kw_only=True)
+
+    @property
+    def xml_wrapped(self) -> bool:
+        return self.xml is not None and self.xml.tag in ("XmlAttribute", "XmlCharacterData")
 
     def __str__(self) -> str:
         return _format_field_result(self)
@@ -2610,6 +2730,7 @@ class SchemaResult(_EvaluationResultMixin):
     path: str | None = None
     _dsl_path: str | None = dataclass_field(default=None, repr=False, compare=False)
     _xml_paths: bool = dataclass_field(default=False, repr=False, compare=False)
+    xml: _XmlSpec | None = dataclass_field(default=None, kw_only=True)
     _computed_scope_tokens: tuple[object, ...] = dataclass_field(default=(), repr=False, compare=False)
 
     @property
@@ -2827,6 +2948,8 @@ def evaluate_schema(
     aliases: dict[str, list[tuple[tuple[str, ...], str]]] = {}
 
     def annotate(member: ResultMember, node: ET.Element, instance: tuple[str, ...]) -> ResultMember:
+        if isinstance(member, FieldResult) and member.xml_wrapped:
+            node = child(node, "value")
         path = xml_paths[id(node)]
         if isinstance(member, SchemaResult):
             return replace(member, path=path, _dsl_path=member.path, _xml_paths=True, fields=MappingProxyType({
@@ -2866,7 +2989,7 @@ def evaluate_schema(
             aliases.setdefault(member.path, []).append((instance, path))
         return replace(member, path=path, _dsl_path=member.path, _xml_paths=True)
 
-    wrapped = isinstance(result, UnionResult) or result.flags_layout is not None
+    wrapped = isinstance(result, UnionResult) or result.flags_layout is not None or result.xml is not None
     root_node = child(model, "value") if wrapped else model
     annotated = annotate(result, root_node, ())
 
@@ -3522,7 +3645,11 @@ def _to_peach_data_model(
         return _to_peach_model_library(target, name=name)
 
     result = evaluate_schema_tree(target)
-    if isinstance(result, SchemaResult) and result.flags_layout is not None:
+    if isinstance(result, SchemaResult) and (result.flags_layout is not None or result.xml is not None):
+        if result.xml is not None:
+            length = getattr(target, "__xml_length__", None)
+            if isinstance(length, int):
+                result = replace(result, length=length)
         # A DataModel cannot itself carry a Flags layout. Keep the packed
         # value as one child, just as a top-level Union has a value child.
         result = SchemaResult(result.name, MappingProxyType({"value": result}))
@@ -3807,7 +3934,7 @@ def _collect_peach_models(
         seen = set()
     if dependencies is None:
         dependencies = {}
-    if marker in seen or schema_type.__flags_layout__ is not None:
+    if marker in seen or schema_type.__flags_layout__ is not None or schema_type.__xml_element__ is not None:
         return
     seen.add(marker)
     models.setdefault(schema_type, inherited_defaults)
@@ -4056,6 +4183,9 @@ def _append_extracted_schema_reference(
     relations: PeachRelations,
     occurrence: Mapping[str, str],
 ) -> None:
+    if result.xml is not None:
+        _append_peach_schema(parent, name, result, path, relations, occurrence)
+        return
     if result.flags_layout is not None:
         _append_peach_flags(parent, name, result, path, relations, occurrence)
         return
@@ -4451,6 +4581,7 @@ def _apply_peach_result_paths(
     emitted_nodes: set[tuple[str, ...]] = set()
     emitted_children: dict[tuple[str, ...], list[tuple[str, ...]]] = {}
     scope_tokens: dict[tuple[str, ...], tuple[object, ...]] = {}
+    xml_children: set[tuple[str, ...]] = set()
 
     def add_emitted(path: tuple[str, ...]) -> None:
         if path in emitted_nodes:
@@ -4524,6 +4655,9 @@ def _apply_peach_result_paths(
         add_emitted(emitted_path)
         node_paths.update((path, reference_path))
         if isinstance(node, SchemaResult):
+            if node.xml is not None:
+                xml_children.update(reference_path + (name,) for name in node.fields)
+                xml_children.update(path + (name,) for name in node.fields)
             scope_tokens[reference_path] = node.computed_scope_tokens
             if node.packet_union is not None:
                 union = node.fields[node.packet_union]
@@ -4582,6 +4716,9 @@ def _apply_peach_result_paths(
                 emitted_path=emitted_path + (element_name,),
             )
         else:
+            if node.xml_wrapped:
+                emitted_path += ("value",)
+                add_emitted(emitted_path)
             if node.path is not None:
                 field_aliases[node.path] = emitted_path
             physical_field_paths[reference_path] = emitted_path
@@ -4689,6 +4826,8 @@ def _apply_peach_result_paths(
             else:
                 physical_source_path = source_path
                 candidates = field_paths.get(source_path, ())
+            if physical_source_path in xml_children:
+                raise ValueError(f"{'.'.join(source_path)}: XML children cannot drive size/count relations")
             if not candidates:
                 raise ValueError(
                     f"cannot resolve relation source field {'.'.join(source_path)!r}: "
@@ -4991,6 +5130,14 @@ def _append_peach_field(
     relations: PeachRelations,
     occurrence: Mapping[str, str],
 ) -> None:
+    xml = field.xml
+    if xml is not None and xml.tag != "Document":
+        if xml.tag != "XmlElement" and parent.tag != "XmlElement":
+            raise ValueError(f"{name}: {xml.tag} requires an XML.Element parent")
+        parent = ET.SubElement(parent, xml.tag, {"name": name, **xml.attributes(name), **occurrence})
+        if xml.tag == "XmlElement":
+            return
+        path, name, occurrence = path + (name,), "value", {}
     attributes = {"name": name, **occurrence, **field.peach_attributes}
     _record_fixed_node(name, field, path)
     tag = _peach_field_tag(field)
@@ -5116,6 +5263,8 @@ def _append_peach_field(
         _validate_string_default(name, "", field.length, attributes, codec)
 
     element = ET.SubElement(parent, tag, attributes)
+    if xml is not None and xml.tag == "Document":
+        ET.SubElement(element, "Analyzer", {"class": "Xml"})
     _append_peach_relations(element, path + (name,), relations)
     if (
         field.kind == "decimal_string" and element.find("Relation") is not None
@@ -5754,6 +5903,42 @@ def _peach_number_size(field: FieldResult) -> int:
     return int(kind[3:])
 
 
+def _validate_xml_children(result: SchemaResult, path: tuple[str, ...]) -> None:
+    seen: set[tuple[str, str]] = set()
+    previous_text = False
+    for name, child in result.fields.items():
+        location = ".".join(path + (name,))
+        if isinstance(child, SchemaResult) and child.xml is not None:
+            if child.length is not None:
+                raise ValueError(f"{location}: only the outer XML.Element may have a length")
+            previous_text = False
+            continue
+        if not isinstance(child, FieldResult):
+            raise TypeError(f"{location}: unsupported {type(child).__name__} inside XML.Element")
+        spec = child.xml
+        if spec and spec.tag == "XmlElement":
+            previous_text = False
+            continue
+        if child.kind not in ("string", "decimal_string") or (spec and spec.tag == "Document"):
+            raise TypeError(f"{location}: XML content requires String, DecimalString or XML.Element")
+        if child.length is not None and not isinstance(child.length, int):
+            raise ValueError(f"{location}: dynamic XML text lengths are unsupported")
+        raw = child.fixed.value if child.fixed is not None else child.value
+        if raw is not None and not isinstance(raw, int if child.kind == "decimal_string" else str):
+            raise TypeError(f"{location}: incompatible XML scalar value")
+        if spec and spec.tag == "XmlCharacterData" and isinstance(raw, str) and "]]>" in raw:
+            raise ValueError(f"{location}: CDATA cannot contain ]]>")
+        if spec and spec.tag == "XmlAttribute":
+            key = (spec.ns or "", spec.attributes(name)["attributeName"].split(":")[-1])
+            if key in seen:
+                raise ValueError(f"{location}: duplicate XML attribute {key[1]!r}")
+            seen.add(key)
+            continue
+        if spec is None and previous_text:
+            raise ValueError(f"{location}: adjacent XML text nodes have no boundary")
+        previous_text = spec is None
+
+
 def _append_peach_schema(
     parent: ET.Element,
     name: str,
@@ -5769,7 +5954,10 @@ def _append_peach_schema(
     attributes = {"name": name, **occurrence}
     if isinstance(result.length, int):
         attributes["length"] = _peach_static_length(result.length, "bytes", result.name)
-    element = ET.SubElement(parent, "Block", attributes)
+    if result.xml is not None:
+        _validate_xml_children(result, path + (name,))
+        attributes.update(result.xml.attributes(name))
+    element = ET.SubElement(parent, "XmlElement" if result.xml else "Block", attributes)
     _append_peach_schema_fields(element, result, path + (name,), relations)
 
 
@@ -6490,6 +6678,7 @@ def _evaluate_concrete_schema(
         MappingProxyType(fields),
         flags_layout,
         packet_union=schema.__packet_union__,
+        xml=schema.__xml_element__,
         _computed_scope_tokens=tuple(
             base.__dict__["__computed_scope_token__"]
             for base in schema.__mro__ if "__computed_scope_token__" in base.__dict__
@@ -6512,6 +6701,18 @@ def _evaluate_schema_member(
             f"a scalar value can only override a scalar field: {name}; "
             "use a Field, Schema, Union, Array, Optional, or Block value"
         )
+    if isinstance(member, Schema) and member.__xml_element__ and (
+        not isinstance(effective, Schema) or effective.__xml_element__ != member.__xml_element__
+    ):
+        raise TypeError(f"{name}: XML element overrides must preserve the element declaration")
+    if isinstance(member, Field) and "xml" in member.options:
+        if not isinstance(effective, Field) or member.kind != effective.kind:
+            raise TypeError(f"{name}: XML field overrides must preserve the original text type")
+        if effective is not member and "xml" in effective.options:
+            raise TypeError(f"{name}: override the inner value, not the XML wrapper")
+        spec = cast(_XmlSpec, member.options["xml"])
+        if override is not None and spec.tag in ("XmlElement", "Document"):
+            raise TypeError(f"{name}: opaque XML nodes cannot have value overrides")
     if isinstance(effective, Field):
         original = member if isinstance(member, Field) else effective
         return _evaluate_field(name, original, overrides, defaults)
@@ -6521,6 +6722,8 @@ def _evaluate_schema_member(
             effective.overrides,
             defaults,
         )
+        if isinstance(effective, Schema) and effective.__xml_length__ is not None:
+            return replace(result, length=_evaluate_length(effective.__xml_length__, overrides))
         # A decorated, length-delimited Block exposes its nested Schema as the
         # override constructor. Preserve that wrapper's declared boundary.
         if (
@@ -6751,6 +6954,7 @@ def _evaluate_field(
         raw_size,
         _evaluate_peach_field_attributes(field),
         definition=original,
+        xml=cast(_XmlSpec | None, original.options.get("xml") or field.options.get("xml")),
     )
 
 
