@@ -497,19 +497,61 @@ the DataModel. Do not use an overridden instance as ROOT.
   need a prefix. Wire names never become Python path segments.
 - For an unknown single-root UTF-8 document use `body = XML.Document()` or
   `body = XML.Document[size]()` inside an ordinary Schema. These emit a String
-  with the Xml analyzer. They expose no static child paths. Static XML does
-  not support dynamic subtrees, Arrays, Optional, Union, or binary fields.
-  Keep framing fields outside XML. XML children cannot drive size/count
-  relations. Use a plain enclosing Schema for packet-level alternatives.
+  with the Xml analyzer. They expose no static child paths. Keep dynamic
+  subtrees and binary fields outside static XML. XML children cannot drive
+  binary size/count relations.
+- The outermost static element emits `Xml`. Nested tags emit `XmlElement`.
+  Arrays, ordinary unsized Schema groups, Optional and Union keep their Peach
+  paths without adding tags. Repeat elements or groups of elements. Use a
+  decorated Union for typed branch access. Same-name alternatives can be
+  distinguished by tokens or constraints. An absent optional uses the empty
+  branch. An explicit `when` uses the referenced field.
+- Unsized documents stop immediately after the root closing tag. Model
+  trailing whitespace separately or give the document an exact byte size.
+  Static XML accepts UTF-8 without DTDs. The reader limits nesting to 256
+  elements and retries at most 128 times per document.
 - Access `Packet().rpc.message_id` as an integer reference and
   `Packet().rpc.get.filter.filter_type` as a string reference. Attribute and
   CDATA values have a generated `.value` child in physical Peach paths.
   DSL references and diagnostics omit that child. A user-declared field
   called `value` remains visible.
-- The validator requires full input consumption and byte equality. The
-  serializer can normalize indentation, quotes, attribute order, namespace
-  prefixes and `<tag/>` versus `<tag />`. Check representative samples before
-  relying on a model. Use an SDK with static XmlElement cracking support.
+- The validator checks complete consumption and byte equality. Static XML
+  retains attribute order, quotes, entity spelling, comments, indentation
+  and empty-tag spelling for unchanged content. New values are escaped.
+  Use an SDK with the LLM Xml plugin and Core XML cursor.
+
+```python
+from peach_dsl import XML, Schema, Array, Occurs, Optional, Union, String, MemberRef
+from typing import assert_type
+
+@XML.Element("item")
+class Item(Schema):
+    key = XML.Attribute("id", String())
+    value = String()
+
+@XML.Element("note")
+class Note(Schema):
+    value = String()
+
+@XML.Element("r")
+class Record(Schema):
+    items = Array[Item, Occurs(0, 3)]()
+    note = Optional[Note]()
+    @Union
+    class body(Schema):
+        a = Item()
+        b = Note()
+
+record = Record()
+assert_type(record.items.internal().key, MemberRef[str])
+assert_type(record.note.value, MemberRef[str])
+assert_type(record.body.a.key, MemberRef[str])
+ROOT = Record
+```
+
+The physical path for the first declaration is `Record.value.items[].key.value`.
+The outer `value` belongs to the DataModel and the final one holds the decoded
+attribute. Neither is needed in the Python expression.
 
 ## Composition
 

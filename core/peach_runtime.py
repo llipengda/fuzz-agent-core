@@ -80,7 +80,7 @@ def _stage_datamodel(source: Path, runtime: Path) -> bool:
         document = minidom.parse(str(original))
         for element in document.getElementsByTagName("*"):
             tag = element.localName or element.tagName
-            if tag == "XmlElement":
+            if tag in ("Xml", "XmlElement"):
                 static_xml = True
             if tag == "Include" and element.hasAttribute("src"):
                 include = Path(element.getAttribute("src").replace("file:", ""))
@@ -104,13 +104,13 @@ def _stage_datamodel(source: Path, runtime: Path) -> bool:
 
 
 def _check_static_xml(runtime: Path) -> None:
-    """Old SDKs can load XmlElement PITs but treat the entire input as text."""
+    """Verify the Xml plugin and native XML cursor before running static models."""
     with tempfile.TemporaryDirectory(prefix="xml-check-") as directory:
         probe = Path(directory)
         pit = probe / "check.xml"
         pit.write_text(
-            '<Peach><DataModel name="Check"><XmlElement name="root" elementName="r">'
-            '<String name="body"/></XmlElement></DataModel></Peach>', encoding="utf-8",
+            '<Peach><DataModel name="Check"><Xml name="root" elementName="r">'
+            '<String name="body"/></Xml></DataModel></Peach>', encoding="utf-8",
         )
         seeds = probe / "seeds"
         seeds.mkdir()
@@ -122,8 +122,8 @@ def _check_static_xml(runtime: Path) -> None:
         )
         if result.returncode or "[PASS] 001/001 tests passed." not in result.stdout:
             raise RuntimeError(
-                "Peach SDK failed the static XmlElement round-trip check. "
-                "Run ./setup.sh with an llm-peach checkout supporting XmlElement.Crack(). "
+                "Peach SDK failed the static Xml round-trip check. "
+                "Run ./setup.sh with an llm-peach checkout supporting the Xml document plugin. "
                 + (result.stderr or result.stdout).strip()
             )
 

@@ -3690,6 +3690,7 @@ def _to_peach_data_model(
         _COMPUTED_PATHS.reset(paths_token)
         _PEACH_CURRENT_MODEL.reset(model_token)
 
+    _mark_xml_documents(root)
     ET.indent(root, space="  ")
     if not include_header:
         return ET.tostring(root, encoding="unicode", short_empty_elements=True)
@@ -3835,6 +3836,7 @@ def _to_peach_model_library(target: type[Schema] | Schema, *, name: str | None) 
         _PEACH_MODEL_NUMERIC_SETTINGS.reset(settings_token)
         _PEACH_MODEL_NAMES.reset(token)
 
+    _mark_xml_documents(root)
     ET.indent(root, space="  ")
     return ET.tostring(
         root,
@@ -5138,8 +5140,6 @@ def _append_peach_field(
 ) -> None:
     xml = field.xml
     if xml is not None and xml.tag != "Document":
-        if xml.tag != "XmlElement" and parent.tag != "XmlElement":
-            raise ValueError(f"{name}: {xml.tag} requires an XML.Element parent")
         parent = ET.SubElement(parent, xml.tag, {"name": name, **xml.attributes(name), **occurrence})
         if xml.tag == "XmlElement":
             return
@@ -5909,22 +5909,61 @@ def _peach_number_size(field: FieldResult) -> int:
     return int(kind[3:])
 
 
+def _mark_xml_documents(element: ET.Element, inside: bool = False) -> None:
+    """Logical wrappers do not start a new XML document or add a path segment."""
+    if element.tag == "XmlElement":
+        if not inside:
+            element.tag = "Xml"
+        inside = True
+    elif element.tag in ("XmlAttribute", "XmlCharacterData") and not inside:
+        raise ValueError(f"{element.get('name')}: {element.tag} requires an XML.Element parent")
+    for child in element:
+        _mark_xml_documents(child, inside)
+
+
 def _validate_xml_children(result: SchemaResult, path: tuple[str, ...]) -> None:
     seen: set[tuple[str, str]] = set()
     previous_text = False
-    for name, child in result.fields.items():
-        location = ".".join(path + (name,))
+    def validate(name: str, child: ResultMember, prefix: tuple[str, ...], repeated: bool = False) -> None:
+        nonlocal previous_text, seen
+        here = prefix + (name,)
+        location = ".".join(here)
+        if isinstance(child, (ArrayResult, OptionalResult)):
+            if isinstance(child, ArrayResult) and not child.optional:
+                if repeated:
+                    raise ValueError(f"{location}: nested XML repetition needs an element boundary")
+                repeated = True
+            validate(name, child.element, prefix, repeated)
+            return
+        if isinstance(child, UnionResult):
+            initial, text = seen.copy(), previous_text
+            merged, any_text = seen.copy(), False
+            for arm in child.alternatives:
+                seen, previous_text = initial.copy(), text
+                validate(arm.name, arm, here, repeated)
+                merged.update(seen)
+                any_text |= previous_text
+            seen, previous_text = merged, any_text
+            return
+        if isinstance(child, SchemaResult) and child.xml is None:
+            if child.flags_layout or child.length is not None:
+                raise TypeError(f"{location}: expected an unsized XML group")
+            for key, member in child.fields.items():
+                validate(key, member, here, repeated)
+            return
         if isinstance(child, SchemaResult) and child.xml is not None:
             if child.length is not None:
                 raise ValueError(f"{location}: only the outer XML.Element may have a length")
             previous_text = False
-            continue
+            return
         if not isinstance(child, FieldResult):
             raise TypeError(f"{location}: unsupported {type(child).__name__} inside XML.Element")
         spec = child.xml
         if spec and spec.tag == "XmlElement":
             previous_text = False
-            continue
+            return
+        if repeated:
+            raise TypeError(f"{location}: repeat XML elements or groups of elements")
         if child.kind not in ("string", "decimal_string") or (spec and spec.tag == "Document"):
             raise TypeError(f"{location}: XML content requires String, DecimalString or XML.Element")
         if child.length is not None and not isinstance(child.length, int):
@@ -5939,10 +5978,13 @@ def _validate_xml_children(result: SchemaResult, path: tuple[str, ...]) -> None:
             if key in seen:
                 raise ValueError(f"{location}: duplicate XML attribute {key[1]!r}")
             seen.add(key)
-            continue
+            return
         if spec is None and previous_text:
             raise ValueError(f"{location}: adjacent XML text nodes have no boundary")
         previous_text = spec is None
+
+    for name, child in result.fields.items():
+        validate(name, child, path)
 
 
 def _append_peach_schema(
