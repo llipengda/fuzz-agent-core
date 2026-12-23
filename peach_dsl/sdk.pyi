@@ -403,6 +403,10 @@ class BoundArrayType(Generic[T_co]):
 class ArrayType:
     """Declare bounded repetition or ``Array[Element]()`` until parsing stops."""
     @overload
+    def __getitem__(self, element: _XmlEmpty) -> BoundArrayType[_XmlEmpty]: ...
+    @overload
+    def __getitem__(self, parameters: tuple[_XmlEmpty, Length | Occurs]) -> BoundArrayType[_XmlEmpty]: ...
+    @overload
     def __getitem__(self, element: ScalarType[T] | SizedType[T] | BoundSizedType[T] | Field[T]) -> BoundArrayType[MemberRef[T]]: ...
     @overload
     def __getitem__(self, element: type[S]) -> BoundArrayType[S]: ...
@@ -424,6 +428,8 @@ class BoundOptionalType(Generic[T_co]):
     def __call__(self, constraint: FixedInput[ScalarValue] | None = None, *, when: Expr | None = None) -> OptionalField[T_co]: ...
 class OptionalType:
     """Declare an optional field: ``Optional[Int16](when=count == 2)``."""
+    @overload
+    def __getitem__(self, element: _XmlEmpty) -> BoundOptionalType[_XmlEmpty]: ...
     @overload
     def __getitem__(self, element: ScalarType[T] | SizedType[T] | BoundSizedType[T] | Field[T]) -> BoundOptionalType[MemberRef[T]]: ...
     @overload
@@ -473,6 +479,9 @@ class _XmlDocument:
 class _XmlOpaque:
     """An empty element or a dynamic document without addressable children."""
 
+class _XmlEmpty(_XmlOpaque):
+    """Empty static tag usable in XML containers."""
+
 class _XmlNamespace:
     Element: _XmlElement
     Document: _XmlDocument
@@ -481,7 +490,7 @@ class _XmlNamespace:
     @overload
     def Attribute(self, name: str, field: _TextField[T], /, *, ns: str | None = None) -> Field[T]: ...
     def CDATA(self, field: _TextField[str], /) -> Field[str]: ...
-    def Empty(self, name: str | None = None, /, *, ns: str | None = None) -> _XmlOpaque: ...
+    def Empty(self, name: str | None = None, /, *, ns: str | None = None) -> _XmlEmpty: ...
 
 XML: _XmlNamespace
 

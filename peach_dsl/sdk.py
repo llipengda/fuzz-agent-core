@@ -6919,6 +6919,10 @@ def _evaluate_optional(
             element = _evaluate_schema_union(source, defaults, overrides)
         else:
             element = _evaluate_array("item", source, overrides, defaults)
+    # A generated Optional child is called "value" in Peach. Its wire name
+    # defaults to the declared field, not to that synthetic path segment.
+    if isinstance(element, FieldResult) and element.xml and element.xml.name is None:
+        element = replace(element, xml=replace(element.xml, name=name))
     if optional.condition is None:
         return ArrayResult(name, element, Occurs(0, 1), optional=True)
     return OptionalResult(name, element, _evaluate_expr(optional.condition, overrides))
