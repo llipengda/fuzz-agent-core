@@ -1570,7 +1570,9 @@ class _SchemaInstance:
 
     def __call__(self, **overrides: Override) -> Self:
         """Create another reference with these nested field overrides applied."""
-        return type(self)(**{**self.overrides, **overrides})
+        instance = type(self)(**{**self.overrides, **overrides})
+        instance.__xml_length__ = self.__xml_length__
+        return instance
 
     @property
     def binding_path(self) -> tuple[str, ...]:
@@ -2447,9 +2449,13 @@ class _XmlDecorator:
         spec = self.spec if self.spec.name is not None else replace(self.spec, name=schema.__name__)
         spec.attributes(schema.__name__)
         schema.__xml_element__ = spec
-        schema.__xml_length__ = self.length
-        # Like @Flags, a schema instance is both a descriptor and a reusable constructor.
-        return schema()
+        # A Field stored directly on the class would invoke its descriptor before
+        # the enclosing schema has bound the length field. Keep references local.
+        if isinstance(self.length, int):
+            schema.__xml_length__ = self.length
+        instance = schema()
+        instance.__xml_length__ = self.length
+        return instance
 
 
 @dataclass(frozen=True)
