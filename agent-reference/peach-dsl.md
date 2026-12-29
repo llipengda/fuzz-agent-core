@@ -516,38 +516,28 @@ has its own frame. Extra roots and non-XML trailing bytes are invalid in
   attributes. For an attribute-only tag use a decorated class.
 - Specify `ns` on each namespaced element or attribute, for example
   `@XML.Element("soap:Body", ns=SOAP_NS)`. A qualified name requires a URI.
-  Namespace declarations are generated automatically. Namespaced attributes
-  need a prefix. After parsing, new tags and attributes reuse compatible
-  in-scope prefixes. A conflicting prefix gets a free name such as `ns1`.
-  Unqualified children clear an inherited default namespace with `xmlns=""`.
-  Wire names and namespace prefixes never become Python path segments.
+  Namespace declarations are generated automatically, and namespaced
+  attributes need a prefix. Wire names and namespace prefixes never become
+  Python path segments.
 - For an unknown single-root UTF-8 document use `body = XML.Document()` or
-  `body = XML.Document[size]()` inside an ordinary Schema. These emit a String
-  with the Xml analyzer. They expose no static child paths. Keep dynamic
-  subtrees and binary fields outside static XML. XML children cannot drive
-  binary size/count relations.
-- The outermost static element emits `Xml`. Nested tags emit `XmlElement`.
-  Arrays, ordinary unsized Schema groups, Optional and Union keep their Peach
-  paths without adding tags. Repeat elements or groups of elements. Use a
-  decorated Union for typed branch access. For direct element alternatives
-  Peach compares the next node's namespace URI and local name before cloning
-  a candidate. Same-name alternatives still use declaration order, tokens,
-  constraints and backtracking. Groups and empty branches stay eligible. An absent optional uses the empty
-  branch. An explicit `when` uses the referenced field.
+  `body = XML.Document[size]()` inside an ordinary Schema. They use the dynamic
+  XML analyzer and expose no static child paths. Keep dynamic subtrees and
+  binary fields outside static XML. XML children cannot drive binary
+  size/count relations.
+- Arrays, ordinary unsized Schema groups, Optional and Union are structural
+  and add no wire tags. Repeat elements or groups of elements. Use a decorated
+  Union for typed branch access. Alternatives with different qualified names
+  are matched directly; same-name alternatives use declaration order, tokens,
+  constraints and backtracking. An absent optional uses the empty branch. An
+  explicit `when` uses the referenced field.
 - Static XML accepts UTF-8 without DTDs. The reader limits nesting to 256
   elements and retries at most 128 times per document.
 - Access `Packet().rpc.message_id` as an integer reference and
   `Packet().rpc.get.filter.filter_type` as a string reference. Elements written
   with the `XML.Element(field)` shorthand, attributes and CDATA values have a
-  generated `.value` child in physical Peach paths.
-  DSL references and diagnostics omit that child. A user-declared field
-  called `value` remains visible. Report positions point into the input
-  UTF-8 bytes. An attribute or CDATA wrapper starts at its markup and its
-  inner String starts at the raw value, before entity decoding.
-- The validator checks complete consumption and byte equality. Static XML
-  retains attribute order, quotes, entity spelling, comments, indentation
-  and empty-tag spelling for unchanged content. New values are escaped.
-  Use an SDK with the LLM Xml plugin and Core XML cursor.
+  generated `.value` child in physical Peach paths. DSL references and
+  diagnostics omit that child. A user-declared field called `value` remains
+  visible.
 
 ```python
 from peach_dsl import XML, Schema, Array, Occurs, Optional, Union, String, MemberRef
@@ -581,10 +571,7 @@ ROOT = Record
 The physical path for the first declaration is `Record.value.items[].key.value`.
 The outer `value` belongs to the DataModel and the final one holds the decoded
 attribute. Neither is needed in the Python expression. For diagnostics use
-`items.key`, `note.value` and `body.a.key`. Observations of repeated XML
-items share a declaration path and have separate source offsets. The
-`dsl_path` of each mutation node uses the same names. The rooted `path`
-still includes `[]` and generated wrappers for runtime matching.
+`items.key`, `note.value` and `body.a.key`.
 
 For example, these short declarations also work in containers.
 
@@ -609,15 +596,6 @@ assert_type(r.samples.internal(), MemberRef[int])
 assert_type(r.result.reason, MemberRef[str])
 ROOT = Readings
 ```
-
-The second `V` in a failing input has an XML path such as
-`/readings/V[2]/text()`, a DSL path of `samples` and a Peach leaf pattern of
-`Readings.value.samples[].value`. The validator displays the line, column,
-XML path and expected content. For these errors `ReportError` exposes
-`xml_line`, `xml_column`, `xml_path` and `expected`. Lines and columns start
-at one relative to the XML document. Byte and bit offsets still refer to the
-whole input. For malformed markup the path describes the open ancestors
-available at the point of failure.
 
 ## Composition
 
