@@ -500,13 +500,14 @@ has its own frame. Extra roots and non-XML trailing bytes are invalid in
   Put fixed values, constraints, field IDs and mutability on the inner field.
   Override values with `Filter(filter_type="xpath")`. A replacement field must
   keep the original text type. Attributes match by local name and namespace.
-- For a named child containing only text, write
-  `status = XML.Text("Status", String())` or
-  `count = XML.Text("m:Count", DecimalString(1), ns=MSG)`.
-  `XML.Text(String())` uses the Python field name. The DSL exposes
+- For a named child containing only text, pass the field to `XML.Element`:
+  `status = XML.Element("Status", String())` or
+  `count = XML.Element("m:Count", DecimalString(1), ns=MSG)`.
+  `XML.Element(String())` uses the Python field name. The DSL exposes
   `MemberRef[str]` or `MemberRef[int]` directly. Set the default, token,
   constraints, text width, field ID and mutability on the inner field.
-  Use a decorated element for attributes, mixed content or child tags.
+  The shorthand accepts only `ns`; use a decorated element for attributes,
+  mixed content, child tags, a length or a boundary.
 - Declare ordinary text with `String()` or `DecimalString()`. Use
   `code = XML.CDATA(String())` for CDATA. Declare content in wire order.
   Adjacent ordinary text fields have no reliable boundary. A fixed text width
@@ -536,8 +537,9 @@ has its own frame. Extra roots and non-XML trailing bytes are invalid in
 - Static XML accepts UTF-8 without DTDs. The reader limits nesting to 256
   elements and retries at most 128 times per document.
 - Access `Packet().rpc.message_id` as an integer reference and
-  `Packet().rpc.get.filter.filter_type` as a string reference. XML.Text,
-  attribute and CDATA values have a generated `.value` child in physical Peach paths.
+  `Packet().rpc.get.filter.filter_type` as a string reference. Elements written
+  with the `XML.Element(field)` shorthand, attributes and CDATA values have a
+  generated `.value` child in physical Peach paths.
   DSL references and diagnostics omit that child. A user-declared field
   called `value` remains visible. Report positions point into the input
   UTF-8 bytes. An attribute or CDATA wrapper starts at its markup and its
@@ -592,14 +594,14 @@ from peach_dsl import XML, Array, DecimalString, MemberRef, Occurs, Optional, Sc
 
 @XML.Element("readings")
 class Readings(Schema):
-    label = XML.Text(String())
-    note = Optional[XML.Text("Note", String())]()
-    samples = Array[XML.Text("V", DecimalString()), Occurs(1, 8)]()
+    label = XML.Element(String())
+    note = Optional[XML.Element("Note", String())]()
+    samples = Array[XML.Element("V", DecimalString()), Occurs(1, 8)]()
 
     @Union
     class result(Schema):
-        code = XML.Text("Code", DecimalString())
-        reason = XML.Text("Reason", String())
+        code = XML.Element("Code", DecimalString())
+        reason = XML.Element("Reason", String())
 
 r = Readings()
 assert_type(r.note, MemberRef[str])

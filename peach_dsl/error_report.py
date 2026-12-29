@@ -809,8 +809,8 @@ def _bind_node(
     names = ancestors + (node.name,)
     candidates = paths
     if node.kind in ("DataModel", "Block", "Choice", "Array", "Optional", "Flags", "Xml", "XmlElement"):
-        # An XML.Text element owns a scalar declaration. A synthetic document
-        # wrapper named "value" must not capture an ordinary text field.
+        # An XML.Element text shorthand owns a scalar declaration. A synthetic
+        # document wrapper named "value" must not capture an ordinary text field.
         candidates = tuple(
             path for path in paths if path not in scalar_paths
             or (node.kind in ("Xml", "XmlElement") and wrappers.get(path))

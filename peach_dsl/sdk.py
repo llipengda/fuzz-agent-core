@@ -2469,10 +2469,18 @@ class _XmlElement:
         return _XmlElement(length)
 
     def __call__(
-        self, name: str | type[S] | None = None, /, *, ns: str | None = None,
-        field_id: str | None = None, mutable: bool | None = None,
+        self, name: str | type[S] | Field[T] | None = None, field: Field[T] | None = None, /,
+        *, ns: str | None = None, field_id: str | None = None, mutable: bool | None = None,
         boundary: Literal["auto", "remainder"] | None = None,
-    ) -> S | _XmlDecorator:
+    ) -> S | _XmlDecorator | Field[T]:
+        if field is not None or isinstance(name, Field):
+            if self.length is not None:
+                raise TypeError("XML.Element field shorthand does not accept a length")
+            if field_id is not None or mutable is not None or boundary is not None:
+                raise TypeError("XML.Element field shorthand only accepts ns; set other options on the inner field")
+            if not isinstance(name, (str, Field)):
+                raise TypeError("XML.Element requires a tag name or one String/DecimalString field")
+            return _xml_scalar("XmlElement", name, field, ns)
         if boundary not in (None, "auto", "remainder"):
             raise ValueError("XML.Element boundary must be 'auto' or 'remainder'")
         if boundary == "remainder" and self.length is not None:
@@ -2497,7 +2505,7 @@ def _xml_scalar(
     tag: Literal["XmlAttribute", "XmlElement"], name: str | Field[T],
     field: Field[T] | None, ns: str | None,
 ) -> Field[T]:
-    method = "Attribute" if tag == "XmlAttribute" else "Text"
+    method = "Attribute" if tag == "XmlAttribute" else "Element"
     if isinstance(name, Field):
         if field is not None:
             raise TypeError(f"XML.{method} accepts one field")
@@ -2518,13 +2526,6 @@ class _XmlNamespace:
         name: str | Field[T], field: Field[T] | None = None, /, *, ns: str | None = None,
     ) -> Field[T]:
         return _xml_scalar("XmlAttribute", name, field, ns)
-
-    @staticmethod
-    def Text(
-        name: str | Field[T], field: Field[T] | None = None, /, *, ns: str | None = None,
-    ) -> Field[T]:
-        """Declare a simple XML element with one typed text value."""
-        return _xml_scalar("XmlElement", name, field, ns)
 
     @staticmethod
     def CDATA(field: Field[str], /) -> Field[str]:
@@ -6300,7 +6301,7 @@ def _optional_element_name(
     element: FieldResult | SchemaResult | UnionResult | ArrayResult,
 ) -> str:
     # Keep the same physical path when an element with one String is
-    # shortened to XML.Text, including inside Optional.
+    # shortened to XML.Element(name, String()), including inside Optional.
     if (isinstance(element, SchemaResult) and element.flags_layout is None) or (
         isinstance(element, FieldResult) and element.is_xml_text
     ):
