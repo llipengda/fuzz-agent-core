@@ -2493,6 +2493,22 @@ class _XmlDocument:
         return Field("string", type="utf8", length=self.length, xml=_XmlSpec("Document"))
 
 
+def _xml_scalar(
+    tag: Literal["XmlAttribute", "XmlElement"], name: str | Field[T],
+    field: Field[T] | None, ns: str | None,
+) -> Field[T]:
+    method = "Attribute" if tag == "XmlAttribute" else "Text"
+    if isinstance(name, Field):
+        if field is not None:
+            raise TypeError(f"XML.{method} accepts one field")
+        field, wire_name = name, None
+    else:
+        wire_name = name
+    if not isinstance(field, Field) or field.kind not in ("string", "decimal_string") or "xml" in field.options:
+        raise TypeError(f"XML.{method} requires String or DecimalString")
+    return Field(field.kind, xml=_XmlSpec(tag, wire_name, ns), **field.options)
+
+
 class _XmlNamespace:
     Element = _XmlElement()
     Document = _XmlDocument()
@@ -2501,15 +2517,14 @@ class _XmlNamespace:
     def Attribute(
         name: str | Field[T], field: Field[T] | None = None, /, *, ns: str | None = None,
     ) -> Field[T]:
-        if isinstance(name, Field):
-            if field is not None:
-                raise TypeError("XML.Attribute accepts one field")
-            field, attr_name = name, None
-        else:
-            attr_name = name
-        if not isinstance(field, Field) or field.kind not in ("string", "decimal_string") or "xml" in field.options:
-            raise TypeError("XML.Attribute requires String or DecimalString")
-        return Field(field.kind, xml=_XmlSpec("XmlAttribute", attr_name, ns), **field.options)
+        return _xml_scalar("XmlAttribute", name, field, ns)
+
+    @staticmethod
+    def Text(
+        name: str | Field[T], field: Field[T] | None = None, /, *, ns: str | None = None,
+    ) -> Field[T]:
+        """Declare a simple XML element with one typed text value."""
+        return _xml_scalar("XmlElement", name, field, ns)
 
     @staticmethod
     def CDATA(field: Field[str], /) -> Field[str]:
@@ -2713,8 +2728,12 @@ class FieldResult:
     xml: _XmlSpec | None = dataclass_field(default=None, kw_only=True)
 
     @property
+    def is_xml_text(self) -> bool:
+        return self.xml is not None and self.xml.tag == "XmlElement" and self.kind != "xml_empty"
+
+    @property
     def xml_wrapped(self) -> bool:
-        return self.xml is not None and self.xml.tag in ("XmlAttribute", "XmlCharacterData")
+        return self.is_xml_text or (self.xml is not None and self.xml.tag in ("XmlAttribute", "XmlCharacterData"))
 
     def __str__(self) -> str:
         return _format_field_result(self)
@@ -4757,6 +4776,7 @@ def _apply_peach_result_paths(
             )
         else:
             if node.xml_wrapped:
+                xml_children.add(reference_path)
                 emitted_path += ("value",)
                 add_emitted(emitted_path)
             if node.path is not None:
@@ -5172,9 +5192,11 @@ def _append_peach_field(
 ) -> None:
     xml = field.xml
     if xml is not None and xml.tag != "Document":
-        parent = ET.SubElement(parent, xml.tag, {"name": name, **xml.attributes(name), **occurrence})
-        if xml.tag == "XmlElement":
+        parent = ET.SubElement(parent, xml.tag, {"name": name, **occurrence, **xml.attributes(name)})
+        if not field.xml_wrapped:
             return
+        if field.length is not None and not isinstance(field.length, int):
+            raise ValueError(f"{name}: dynamic XML text lengths are unsupported")
         path, name, occurrence = path + (name,), "value", {}
     attributes = {"name": name, **occurrence, **field.peach_attributes}
     _record_fixed_node(name, field, path)
@@ -5993,10 +6015,10 @@ def _validate_xml_children(result: SchemaResult, path: tuple[str, ...]) -> None:
         if not isinstance(child, FieldResult):
             raise TypeError(f"{location}: unsupported {type(child).__name__} inside XML.Element")
         spec = child.xml
-        if spec and spec.tag == "XmlElement":
+        if child.kind == "xml_empty":
             previous_text = False
             return
-        if repeated:
+        if repeated and not child.is_xml_text:
             raise TypeError(f"{location}: repeat XML elements or groups of elements")
         if child.kind not in ("string", "decimal_string") or (spec and spec.tag == "Document"):
             raise TypeError(f"{location}: XML content requires String, DecimalString or XML.Element")
@@ -6277,7 +6299,11 @@ def _optional_element_name(
     name: str,
     element: FieldResult | SchemaResult | UnionResult | ArrayResult,
 ) -> str:
-    if isinstance(element, SchemaResult) and element.flags_layout is None:
+    # Keep the same physical path when an element with one String is
+    # shortened to XML.Text, including inside Optional.
+    if (isinstance(element, SchemaResult) and element.flags_layout is None) or (
+        isinstance(element, FieldResult) and element.is_xml_text
+    ):
         return _optional_internal_name(name)
     return "value"
 
@@ -6794,7 +6820,7 @@ def _evaluate_schema_member(
         if effective is not member and "xml" in effective.options:
             raise TypeError(f"{name}: override the inner value, not the XML wrapper")
         spec = cast(_XmlSpec, member.options["xml"])
-        if override is not None and spec.tag in ("XmlElement", "Document"):
+        if override is not None and (member.kind == "xml_empty" or spec.tag == "Document"):
             raise TypeError(f"{name}: opaque XML nodes cannot have value overrides")
     if isinstance(effective, Field):
         original = member if isinstance(member, Field) else effective

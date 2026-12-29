@@ -500,6 +500,13 @@ has its own frame. Extra roots and non-XML trailing bytes are invalid in
   Put fixed values, constraints, field IDs and mutability on the inner field.
   Override values with `Filter(filter_type="xpath")`. A replacement field must
   keep the original text type. Attributes match by local name and namespace.
+- For a named child containing only text, write
+  `status = XML.Text("Status", String())` or
+  `count = XML.Text("m:Count", DecimalString(1), ns=MSG)`.
+  `XML.Text(String())` uses the Python field name. The DSL exposes
+  `MemberRef[str]` or `MemberRef[int]` directly. Set the default, token,
+  constraints, text width, field ID and mutability on the inner field.
+  Use a decorated element for attributes, mixed content or child tags.
 - Declare ordinary text with `String()` or `DecimalString()`. Use
   `code = XML.CDATA(String())` for CDATA. Declare content in wire order.
   Adjacent ordinary text fields have no reliable boundary. A fixed text width
@@ -521,14 +528,16 @@ has its own frame. Extra roots and non-XML trailing bytes are invalid in
 - The outermost static element emits `Xml`. Nested tags emit `XmlElement`.
   Arrays, ordinary unsized Schema groups, Optional and Union keep their Peach
   paths without adding tags. Repeat elements or groups of elements. Use a
-  decorated Union for typed branch access. Same-name alternatives can be
-  distinguished by tokens or constraints. An absent optional uses the empty
+  decorated Union for typed branch access. For direct element alternatives
+  Peach compares the next node's namespace URI and local name before cloning
+  a candidate. Same-name alternatives still use declaration order, tokens,
+  constraints and backtracking. Groups and empty branches stay eligible. An absent optional uses the empty
   branch. An explicit `when` uses the referenced field.
 - Static XML accepts UTF-8 without DTDs. The reader limits nesting to 256
   elements and retries at most 128 times per document.
 - Access `Packet().rpc.message_id` as an integer reference and
-  `Packet().rpc.get.filter.filter_type` as a string reference. Attribute and
-  CDATA values have a generated `.value` child in physical Peach paths.
+  `Packet().rpc.get.filter.filter_type` as a string reference. XML.Text,
+  attribute and CDATA values have a generated `.value` child in physical Peach paths.
   DSL references and diagnostics omit that child. A user-declared field
   called `value` remains visible. Report positions point into the input
   UTF-8 bytes. An attribute or CDATA wrapper starts at its markup and its
@@ -574,6 +583,39 @@ attribute. Neither is needed in the Python expression. For diagnostics use
 items share a declaration path and have separate source offsets. The
 `dsl_path` of each mutation node uses the same names. The rooted `path`
 still includes `[]` and generated wrappers for runtime matching.
+
+For example, these short declarations also work in containers.
+
+```python
+from typing import assert_type
+from peach_dsl import XML, Array, DecimalString, MemberRef, Occurs, Optional, Schema, String, Union
+
+@XML.Element("readings")
+class Readings(Schema):
+    label = XML.Text(String())
+    note = Optional[XML.Text("Note", String())]()
+    samples = Array[XML.Text("V", DecimalString()), Occurs(1, 8)]()
+
+    @Union
+    class result(Schema):
+        code = XML.Text("Code", DecimalString())
+        reason = XML.Text("Reason", String())
+
+r = Readings()
+assert_type(r.note, MemberRef[str])
+assert_type(r.samples.internal(), MemberRef[int])
+assert_type(r.result.reason, MemberRef[str])
+ROOT = Readings
+```
+
+The second `V` in a failing input has an XML path such as
+`/readings/V[2]/text()`, a DSL path of `samples` and a Peach leaf pattern of
+`Readings.value.samples[].value`. The validator displays the line, column,
+XML path and expected content. For these errors `ReportError` exposes
+`xml_line`, `xml_column`, `xml_path` and `expected`. Lines and columns start
+at one relative to the XML document. Byte and bit offsets still refer to the
+whole input. For malformed markup the path describes the open ancestors
+available at the point of failure.
 
 ## Composition
 

@@ -47,6 +47,9 @@ _SIZE_RE = re.compile(
     r"(?:\s+\((?P<reason>[^)]*)\))?\s*$"
 )
 _OCCURS_RE = re.compile(r"^Min:\s*(?P<minimum>\d+),\s*Max:\s*(?P<maximum>\d+)\s*$")
+_XML_ERROR_RE = re.compile(
+    r"^XML line (?P<line>\d+), column (?P<column>\d+), path (?P<path>.*?), expected (?P<detail>.*)$"
+)
 _TOKEN_MISMATCH_RE = re.compile(
     r"^Token did not match '(?P<actual>.*?)' vs\. '(?P<expected>.*?)'\.$"
 )
@@ -71,6 +74,9 @@ class ReportError:
     category: str = "failure"
     actual: str | None = None
     expected: str | None = None
+    xml_line: int | None = None
+    xml_column: int | None = None
+    xml_path: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,7 +252,7 @@ def parse_peach_report(text: str) -> PeachReport:
             closed = _close_node(stack, raw)
             if closed is not None:
                 closed.failed = True
-                closed.errors.append(ReportError(content[3:-1]))
+                closed.errors.append(_parse_error(content[3:-1]))
         elif trailer := _TRAILER_RE.match(raw):
             mismatch, index = _parse_byte_mismatch(lines, index, trailer.group("file"))
             continue
@@ -318,10 +324,10 @@ def attach_report(result: EvaluationResult, report_text: str) -> EvaluatedReport
             "bit", "double", "string", "str", "decimal_string", "blob", "bytes",
         ))
     )
-    wrappers = frozenset(
-        path for path, member in _result_path_members(result)
+    wrappers = {
+        path: member.is_xml_text for path, member in _result_path_members(result)
         if isinstance(member, FieldResult) and member.xml_wrapped
-    )
+    }
     parsed = parse_peach_report(report_text)
     bound_roots = tuple(_bind_node(root, (), paths, scalar_paths, wrappers) for root in parsed.roots)
     bound_report = PeachReport(
@@ -655,6 +661,15 @@ def _optional_int(value: str | None) -> int | None:
 
 
 def _parse_error(message: str) -> ReportError:
+    if xml := _XML_ERROR_RE.match(message):
+        detail = xml.group("detail")
+        token = _TOKEN_MISMATCH_RE.match(detail.partition(". ")[2])
+        return ReportError(
+            message=message, category="token_mismatch" if token else "xml",
+            actual=token.group("actual") if token else None,
+            expected=token.group("expected") if token else detail.partition(", found ")[0],
+            xml_line=int(xml.group("line")), xml_column=int(xml.group("column")), xml_path=xml.group("path"),
+        )
     if match := _TOKEN_MISMATCH_RE.match(message):
         return ReportError(
             message=message,
@@ -783,20 +798,28 @@ def _result_path_members(
 
 def _bind_node(
     node: ReportNode, ancestors: tuple[str, ...], paths: tuple[str, ...],
-    scalar_paths: frozenset[str], wrappers: frozenset[str],
+    scalar_paths: frozenset[str], wrappers: Mapping[str, bool],
     wrapper_path: str | None = None,
 ) -> ReportNode:
     names = ancestors + (node.name,)
     candidates = paths
     if node.kind in ("DataModel", "Block", "Choice", "Array", "Optional", "Flags", "Xml", "XmlElement"):
-        # Compiler-created containers may share a name with a scalar field.
-        candidates = tuple(path for path in paths if path not in scalar_paths)
-    path = wrapper_path if wrapper_path is not None and node.name == "value" else _best_dsl_path(names, candidates)
-    # Optional attributes and CDATA have two generated "value" levels:
-    # the present branch and its scalar. Neither names a user field.
-    child_wrapper = (
-        path if node.kind in ("Choice", "Optional", "XmlAttribute", "XmlCharacterData") and path in wrappers else None
-    )
+        # An XML.Text element owns a scalar declaration. A synthetic document
+        # wrapper named "value" must not capture an ordinary text field.
+        candidates = tuple(
+            path for path in paths if path not in scalar_paths
+            or (node.kind in ("Xml", "XmlElement") and wrappers.get(path))
+        )
+    # Repeated items, optional branches and the inner String use generated
+    # names. Carry the owner's path through these layers only.
+    if wrapper_path is not None and (node.name == "value" or node.kind in ("Xml", "XmlElement")):
+        path = wrapper_path
+    else:
+        path = _best_dsl_path(names, candidates)
+    child_wrapper = path if (
+        node.kind in ("Choice", "Optional", "Array", "Xml", "XmlElement", "XmlAttribute", "XmlCharacterData")
+        and path in wrappers
+    ) else None
     return ReportNode(
         kind=node.kind,
         name=node.name,
