@@ -3006,7 +3006,7 @@ def evaluate_schema(
             element_instance = instance
             prototype = child(node, cast(str, node.get("name"))) if node.tag == "Array" else node
             if member.optional:
-                element_name = "value" if isinstance(member.element, ArrayResult) else _optional_element_name(member.name, member.element)
+                element_name = _optional_element_name(member.name, member.element)
                 if isinstance(member.element, UnionResult):
                     element_node = node
                 else:
@@ -3035,7 +3035,7 @@ def evaluate_schema(
         if isinstance(member, (ArrayResult, OptionalResult)):
             element_instance = instance
             if isinstance(member, OptionalResult) or member.optional and not isinstance(member.element, UnionResult):
-                element_instance += (("value" if isinstance(member.element, ArrayResult) else _optional_element_name(member.name, member.element)),)
+                element_instance += (_optional_element_name(member.name, member.element),)
             elif isinstance(member.element, ArrayResult):
                 element_instance += ("item",)
             element = cast(ArrayElementResult, sources(member.element, element_instance))
@@ -4742,10 +4742,11 @@ def _apply_peach_result_paths(
             maximum = node.count.max_occurs if isinstance(node.count, Occurs) else node.count
             at_end = at_end and isinstance(maximum, int) and maximum <= 1
             if isinstance(node.element, ArrayResult) and node.optional:
+                element_name = _optional_element_name(path[-1], node.element)
                 collect(
-                    node.element, path + ("value",), reference_path=reference_path,
+                    node.element, path + (element_name,), reference_path=reference_path,
                     compute_scope=compute_scope,
-                    emitted_path=emitted_path + ("value",),
+                    emitted_path=emitted_path + (element_name,),
                     at_end=at_end,
                 )
             elif isinstance(node.element, ArrayResult):
@@ -4931,7 +4932,8 @@ def _collect_peach_array_relations(
     element_path = path + (name,)
     if isinstance(array.element, ArrayResult):
         _collect_peach_array_relations(
-            array.element, element_path, "value" if array.optional else "item",
+            array.element, element_path,
+            _optional_element_name(name, array.element) if array.optional else "item",
             relations, count_scope,
         )
     else:
@@ -6975,8 +6977,8 @@ def _evaluate_optional(
             element = _evaluate_schema_union(source, defaults, overrides)
         else:
             element = _evaluate_array("item", source, overrides, defaults)
-    # A generated Optional child is called "value" in Peach. Its wire name
-    # defaults to the declared field, not to that synthetic path segment.
+    # A generated Optional child is called "<name>_internal" in Peach. Its
+    # wire name defaults to the declared field, not to that synthetic path segment.
     if isinstance(element, FieldResult) and element.xml and element.xml.name is None:
         element = replace(element, xml=replace(element.xml, name=name))
     if optional.condition is None:
