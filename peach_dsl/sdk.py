@@ -3029,19 +3029,28 @@ def evaluate_schema(
             return replace(member, element=element)
         return member
 
-    def diagnostic_paths(member: ResultMember, original: ResultMember) -> ResultMember:
-        member = replace(member, _dsl_path=original.path)
+    def diagnostic_paths(
+        member: ResultMember, original: ResultMember, parts: tuple[str, ...] = (), inside_xml: bool = False,
+    ) -> ResultMember:
+        # XML has a single declaration tree. Repetition and optional wrappers
+        # keep their owner's path even when Peach starts a new item scope.
+        inside_xml = inside_xml or (isinstance(member, SchemaResult) and member.xml is not None)
+        if not inside_xml and original.path is not None:
+            parts = tuple(original.path.split(".")) if original.path else ()
+        member = replace(member, _dsl_path=".".join(parts) if inside_xml and parts else original.path)
         if isinstance(member, SchemaResult) and isinstance(original, SchemaResult):
             return replace(member, fields=MappingProxyType({
-                key: diagnostic_paths(value, original.fields[key]) for key, value in member.fields.items()
+                key: diagnostic_paths(value, original.fields[key], parts + (key,), inside_xml)
+                for key, value in member.fields.items()
             }))
         if isinstance(member, UnionResult) and isinstance(original, UnionResult):
             return replace(member, alternatives=tuple(
-                cast(FieldResult | SchemaResult, diagnostic_paths(value, old))
+                cast(FieldResult | SchemaResult, diagnostic_paths(value, old, parts + (old.name,), inside_xml))
                 for value, old in zip(member.alternatives, original.alternatives, strict=True)
             ))
         if isinstance(member, (ArrayResult, OptionalResult)) and isinstance(original, (ArrayResult, OptionalResult)):
-            return replace(member, element=cast(ArrayElementResult, diagnostic_paths(member.element, original.element)))
+            element = diagnostic_paths(member.element, original.element, parts, inside_xml)
+            return replace(member, element=cast(ArrayElementResult, element))
         return member
 
     return cast(EvaluationResult, diagnostic_paths(sources(annotated, ()), diagnostic_result))

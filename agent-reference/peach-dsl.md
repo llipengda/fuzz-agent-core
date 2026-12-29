@@ -569,7 +569,11 @@ ROOT = Record
 
 The physical path for the first declaration is `Record.value.items[].key.value`.
 The outer `value` belongs to the DataModel and the final one holds the decoded
-attribute. Neither is needed in the Python expression.
+attribute. Neither is needed in the Python expression. For diagnostics use
+`items.key`, `note.value` and `body.a.key`. Observations of repeated XML
+items share a declaration path and have separate source offsets. The
+`dsl_path` of each mutation node uses the same names. The rooted `path`
+still includes `[]` and generated wrappers for runtime matching.
 
 ## Composition
 

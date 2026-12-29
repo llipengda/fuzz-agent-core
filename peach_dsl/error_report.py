@@ -788,11 +788,15 @@ def _bind_node(
 ) -> ReportNode:
     names = ancestors + (node.name,)
     candidates = paths
-    if node.kind in ("DataModel", "Block", "Choice", "Array", "Optional", "Flags"):
+    if node.kind in ("DataModel", "Block", "Choice", "Array", "Optional", "Flags", "Xml", "XmlElement"):
         # Compiler-created containers may share a name with a scalar field.
         candidates = tuple(path for path in paths if path not in scalar_paths)
     path = wrapper_path if wrapper_path is not None and node.name == "value" else _best_dsl_path(names, candidates)
-    child_wrapper = path if node.kind in ("XmlAttribute", "XmlCharacterData") and path in wrappers else None
+    # Optional attributes and CDATA have two generated "value" levels:
+    # the present branch and its scalar. Neither names a user field.
+    child_wrapper = (
+        path if node.kind in ("Choice", "Optional", "XmlAttribute", "XmlCharacterData") and path in wrappers else None
+    )
     return ReportNode(
         kind=node.kind,
         name=node.name,
