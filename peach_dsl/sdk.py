@@ -6298,15 +6298,9 @@ def _nest_peach_relation_sources(
 
 def _optional_element_name(
     name: str,
-    element: FieldResult | SchemaResult | UnionResult | ArrayResult,
+    _element: FieldResult | SchemaResult | UnionResult | ArrayResult,
 ) -> str:
-    # Keep the same physical path when an element with one String is
-    # shortened to XML.Element(name, String()), including inside Optional.
-    if (isinstance(element, SchemaResult) and element.flags_layout is None) or (
-        isinstance(element, FieldResult) and element.is_xml_text
-    ):
-        return _optional_internal_name(name)
-    return "value"
+    return _optional_internal_name(name)
 
 
 def _peach_optional_condition(
