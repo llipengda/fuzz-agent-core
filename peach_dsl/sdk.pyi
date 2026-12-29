@@ -552,6 +552,7 @@ class FieldResult:
     _dsl_path: str | None
     _xml_paths: bool
 class SchemaResult:
+    xml: object | None
     flags_layout: FlagsLayout | None
     name: str
     fields: Mapping[str, FieldResult | SchemaResult | UnionResult | ArrayResult | OptionalResult]

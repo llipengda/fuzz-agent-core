@@ -51,7 +51,7 @@ _XML_ERROR_RE = re.compile(
     r"^XML line (?P<line>\d+), column (?P<column>\d+), path (?P<path>.*?), expected (?P<detail>.*)$"
 )
 _TOKEN_MISMATCH_RE = re.compile(
-    r"^Token did not match '(?P<actual>.*?)' vs\. '(?P<expected>.*?)'\.$"
+    r"Token did not match '(?P<actual>.*?)' vs\. '(?P<expected>.*?)'\.$"
 )
 _TRAILER_RE = re.compile(
     r"^Parsed bytes do not match original file for '(?P<file>[^']+)'\s*$"
@@ -329,7 +329,11 @@ def attach_report(result: EvaluationResult, report_text: str) -> EvaluatedReport
         if isinstance(member, FieldResult) and member.xml_wrapped
     }
     parsed = parse_peach_report(report_text)
-    bound_roots = tuple(_bind_node(root, (), paths, scalar_paths, wrappers) for root in parsed.roots)
+    standalone_xml = isinstance(result, SchemaResult) and result.xml is not None
+    bound_roots = tuple(
+        _bind_node(root, (), paths, scalar_paths, wrappers, standalone_xml=standalone_xml)
+        for root in parsed.roots
+    )
     bound_report = PeachReport(
         roots=bound_roots,
         byte_mismatch=parsed.byte_mismatch,
@@ -663,11 +667,12 @@ def _optional_int(value: str | None) -> int | None:
 def _parse_error(message: str) -> ReportError:
     if xml := _XML_ERROR_RE.match(message):
         detail = xml.group("detail")
-        token = _TOKEN_MISMATCH_RE.match(detail.partition(". ")[2])
+        token = _TOKEN_MISMATCH_RE.search(detail)
+        expected, _, found = detail.partition(", found ")
         return ReportError(
             message=message, category="token_mismatch" if token else "xml",
-            actual=token.group("actual") if token else None,
-            expected=token.group("expected") if token else detail.partition(", found ")[0],
+            actual=token.group("actual") if token else (found or None),
+            expected=token.group("expected") if token else expected,
             xml_line=int(xml.group("line")), xml_column=int(xml.group("column")), xml_path=xml.group("path"),
         )
     if match := _TOKEN_MISMATCH_RE.match(message):
@@ -799,7 +804,7 @@ def _result_path_members(
 def _bind_node(
     node: ReportNode, ancestors: tuple[str, ...], paths: tuple[str, ...],
     scalar_paths: frozenset[str], wrappers: Mapping[str, bool],
-    wrapper_path: str | None = None,
+    wrapper_path: str | None = None, *, standalone_xml: bool = False,
 ) -> ReportNode:
     names = ancestors + (node.name,)
     candidates = paths
@@ -812,7 +817,11 @@ def _bind_node(
         )
     # Repeated items, optional branches and the inner String use generated
     # names. Carry the owner's path through these layers only.
-    if wrapper_path is not None and (node.name == "value" or node.kind in ("Xml", "XmlElement")):
+    if standalone_xml and node.kind == "Xml":
+        # The top-level document's physical "value" has no DSL segment.
+        path = None
+        names = ancestors
+    elif wrapper_path is not None and (node.name == "value" or node.kind in ("Xml", "XmlElement")):
         path = wrapper_path
     else:
         path = _best_dsl_path(names, candidates)
@@ -840,7 +849,11 @@ def _bind_node(
         failed=node.failed,
         succeeded=node.succeeded,
         dsl_path=path,
-        children=tuple(_bind_node(child, names, paths, scalar_paths, wrappers, child_wrapper) for child in node.children),
+        children=tuple(
+            _bind_node(child, names, paths, scalar_paths, wrappers, child_wrapper,
+                       standalone_xml=standalone_xml and node.kind == "DataModel")
+            for child in node.children
+        ),
     )
 
 
