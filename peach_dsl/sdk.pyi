@@ -469,7 +469,13 @@ class _XmlElement:
     @overload
     def __call__(self, schema: type[S], /) -> S: ...
     @overload
-    def __call__(self, name: str | None = None, /, *, ns: str | None = None, field_id: str | None = None, mutable: bool | None = None) -> _XmlDecorator: ...
+    def __call__(
+        self, name: str | None = None, /, *, ns: str | None = None,
+        field_id: str | None = None, mutable: bool | None = None,
+        boundary: Literal["auto", "remainder"] | None = None,
+    ) -> _XmlDecorator:
+        """Use remainder for whole documents and auto to stop at the root closing tag."""
+        ...
     def __getitem__(self, length: Length) -> _XmlElement: ...
 
 class _XmlDocument:

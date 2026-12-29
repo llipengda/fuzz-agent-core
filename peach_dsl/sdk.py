@@ -2411,6 +2411,7 @@ class _XmlSpec:
     ns: str | None = None
     field_id: str | None = None
     mutable: bool | None = None
+    boundary: Literal["auto", "remainder"] | None = None
 
     def attributes(self, fallback: str) -> dict[str, str]:
         if self.tag == "XmlCharacterData":
@@ -2435,6 +2436,8 @@ class _XmlSpec:
             attrs["fieldId"] = self.field_id
         if self.mutable is not None:
             attrs["mutable"] = _peach_bool(self.mutable)
+        if self.boundary is not None:
+            attrs["boundary"] = self.boundary
         return attrs
 
 
@@ -2468,10 +2471,15 @@ class _XmlElement:
     def __call__(
         self, name: str | type[S] | None = None, /, *, ns: str | None = None,
         field_id: str | None = None, mutable: bool | None = None,
+        boundary: Literal["auto", "remainder"] | None = None,
     ) -> S | _XmlDecorator:
-        if isinstance(name, type):
-            return _XmlDecorator(_XmlSpec("XmlElement"), self.length)(name)
-        return _XmlDecorator(_XmlSpec("XmlElement", name, ns, field_id, mutable), self.length)
+        if boundary not in (None, "auto", "remainder"):
+            raise ValueError("XML.Element boundary must be 'auto' or 'remainder'")
+        if boundary == "remainder" and self.length is not None:
+            raise ValueError("XML.Element boundary='remainder' conflicts with an explicit length")
+        spec = _XmlSpec("XmlElement", None if isinstance(name, type) else name, ns, field_id, mutable, boundary)
+        decorate = _XmlDecorator(spec, self.length)
+        return decorate(name) if isinstance(name, type) else decorate
 
 
 @dataclass(frozen=True)
@@ -3652,10 +3660,10 @@ def _to_peach_data_model(
 
     result = evaluate_schema_tree(target)
     if isinstance(result, SchemaResult) and (result.flags_layout is not None or result.xml is not None):
-        if result.xml is not None:
-            length = getattr(target, "__xml_length__", None)
-            if isinstance(length, int):
-                result = replace(result, length=length)
+        if result.xml is not None and result.xml.boundary is None and result.length is None:
+            # Only a directly exported document owns the whole input. The same
+            # declaration can also be used between fields of another model.
+            result = replace(result, xml=replace(result.xml, boundary="remainder"))
         # A DataModel cannot itself carry a Flags layout. Keep the packed
         # value as one child, just as a top-level Union has a value child.
         result = SchemaResult(result.name, MappingProxyType({"value": result}))
@@ -4657,6 +4665,7 @@ def _apply_peach_result_paths(
         reference_path: tuple[str, ...] = (),
         compute_scope: tuple[str, ...] | None = None,
         emitted_path: tuple[str, ...] | None = None,
+        at_end: bool = True,
     ) -> None:
         if emitted_path is None:
             emitted_path = path
@@ -4664,6 +4673,11 @@ def _apply_peach_result_paths(
         node_paths.update((path, reference_path))
         if isinstance(node, SchemaResult):
             if node.xml is not None:
+                if node.xml.boundary == "remainder" and not at_end:
+                    raise ValueError(
+                        f"{_peach_path(reference_path)}: XML boundary='remainder' requires "
+                        "a final, non-repeated document in its frame"
+                    )
                 xml_children.update(reference_path + (name,) for name in node.fields)
                 xml_children.update(path + (name,) for name in node.fields)
             scope_tokens[reference_path] = node.computed_scope_tokens
@@ -4674,10 +4688,13 @@ def _apply_peach_result_paths(
                         path + (node.packet_union, alternative.name)
                         for alternative in union.alternatives
                     )
-            for member_name, member in node.fields.items():
+            # A sized block has its own stream. A Choice passes its parent's
+            # boundary to every branch, while a sequence passes it only to the last field.
+            for index, (member_name, member) in enumerate(node.fields.items()):
                 collect(
                     member,
                     path + (member_name,),
+                    at_end=(at_end or node.length is not None) and index + 1 == len(node.fields),
                     reference_path=reference_path + (member_name,),
                     compute_scope=reference_path,
                     emitted_path=emitted_path + (member_name,),
@@ -4690,13 +4707,17 @@ def _apply_peach_result_paths(
                     reference_path=reference_path + (alternative.name,),
                     compute_scope=compute_scope,
                     emitted_path=emitted_path + (alternative.name,),
+                    at_end=at_end,
                 )
         elif isinstance(node, ArrayResult):
+            maximum = node.count.max_occurs if isinstance(node.count, Occurs) else node.count
+            at_end = at_end and isinstance(maximum, int) and maximum <= 1
             if isinstance(node.element, ArrayResult) and node.optional:
                 collect(
                     node.element, path + ("value",), reference_path=reference_path,
                     compute_scope=compute_scope,
                     emitted_path=emitted_path + ("value",),
+                    at_end=at_end,
                 )
             elif isinstance(node.element, ArrayResult):
                 collect(
@@ -4704,13 +4725,14 @@ def _apply_peach_result_paths(
                     reference_path=reference_path + ("item",),
                     compute_scope=compute_scope,
                     emitted_path=emitted_path + ("item",),
+                    at_end=at_end,
                 )
             else:
                 element_path = emitted_path
                 if node.optional and not isinstance(node.element, UnionResult):
                     # Optional adds a Choice child without changing the DSL path.
                     element_path += (_optional_element_name(path[-1], node.element),)
-                collect(node.element, path, False, reference_path, compute_scope, element_path)
+                collect(node.element, path, False, reference_path, compute_scope, element_path, at_end=at_end)
             if node.optional:
                 add_emitted(emitted_path + (_optional_empty_name(node.element),))
         elif isinstance(node, OptionalResult):
@@ -4722,6 +4744,7 @@ def _apply_peach_result_paths(
                 reference_path=reference_path,
                 compute_scope=compute_scope,
                 emitted_path=emitted_path + (element_name,),
+                at_end=at_end,
             )
         else:
             if node.xml_wrapped:
@@ -5954,6 +5977,8 @@ def _validate_xml_children(result: SchemaResult, path: tuple[str, ...]) -> None:
         if isinstance(child, SchemaResult) and child.xml is not None:
             if child.length is not None:
                 raise ValueError(f"{location}: only the outer XML.Element may have a length")
+            if child.xml.boundary is not None:
+                raise ValueError(f"{location}: only the outer XML.Element may have a boundary")
             previous_text = False
             return
         if not isinstance(child, FieldResult):
@@ -6725,6 +6750,7 @@ def _evaluate_concrete_schema(
         result_name or schema.__name__,
         MappingProxyType(fields),
         flags_layout,
+        length=schema.__xml_length__ if isinstance(schema.__xml_length__, int) else None,
         packet_union=schema.__packet_union__,
         xml=schema.__xml_element__,
         _computed_scope_tokens=tuple(

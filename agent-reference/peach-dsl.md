@@ -471,15 +471,30 @@ ROOT = Packet
 
 The size covers all encoded XML bytes, including markup. The example accepts
 `<rpc message-id="123"><get><filter type="subtree"><interfaces /></filter></get></rpc>`
-between the length and the final exclamation mark. A final element can use the
-remaining input. Prefer a length for embedded documents. The compiler also
+between the length and the final exclamation mark. The compiler also
 accepts a decorated declaration as ROOT and adds a physical `value` root below
 the DataModel. Do not use an overridden instance as ROOT.
+
+Choose the document boundary according to the enclosing frame.
+
+| Declaration | Bytes consumed |
+| --- | --- |
+| `ROOT = Filter` with no length or boundary | The entire input, including trailing LF, CRLF, XML comments and processing instructions (`remainder`). |
+| `field = Filter()` in a Schema, Union or Array | Through the closing delimiter of the root (`auto`). The next field can start immediately. |
+| `@XML.Element("rpc", boundary="auto")` | Stop at the closing delimiter even when exported as ROOT. Trailing bytes fail standalone validation. |
+| `@XML.Element("rpc", boundary="remainder")` | Read to the end of this frame. Use for a final document after a binary header. |
+| `@XML.Element[size]("rpc")` | Read exactly the declared byte count, including any trailing whitespace. |
+
+Only the outer XML element accepts `boundary`. The type checker suggests
+`"auto"` and `"remainder"`. The compiler rejects `remainder` with a length,
+a following field in the same frame or multiple repetitions. A sized Block
+has its own frame. Extra roots and non-XML trailing bytes are invalid in
+`remainder` mode. Exporting a declaration leaves its embedded uses unchanged.
 
 - `@XML.Element` defaults to the class name. Use `@XML.Element("get-config")`
   for a different wire name, and `@XML.Element[n]` or `@XML.Element[n]("tag")`
   for a byte boundary. Only the outer element can have a size. Optional
-  keywords are `ns`, `field_id` and `mutable`.
+  keywords are `ns`, `field_id`, `mutable` and `boundary`.
 - `XML.Attribute(String())` defaults to the Python field name.
   `XML.Attribute("id", DecimalString())` keeps the logical integer type.
   Put fixed values, constraints, field IDs and mutability on the inner field.
@@ -494,7 +509,10 @@ the DataModel. Do not use an overridden instance as ROOT.
 - Specify `ns` on each namespaced element or attribute, for example
   `@XML.Element("soap:Body", ns=SOAP_NS)`. A qualified name requires a URI.
   Namespace declarations are generated automatically. Namespaced attributes
-  need a prefix. Wire names never become Python path segments.
+  need a prefix. After parsing, new tags and attributes reuse compatible
+  in-scope prefixes. A conflicting prefix gets a free name such as `ns1`.
+  Unqualified children clear an inherited default namespace with `xmlns=""`.
+  Wire names and namespace prefixes never become Python path segments.
 - For an unknown single-root UTF-8 document use `body = XML.Document()` or
   `body = XML.Document[size]()` inside an ordinary Schema. These emit a String
   with the Xml analyzer. They expose no static child paths. Keep dynamic
@@ -506,15 +524,15 @@ the DataModel. Do not use an overridden instance as ROOT.
   decorated Union for typed branch access. Same-name alternatives can be
   distinguished by tokens or constraints. An absent optional uses the empty
   branch. An explicit `when` uses the referenced field.
-- Unsized documents stop immediately after the root closing tag. Model
-  trailing whitespace separately or give the document an exact byte size.
-  Static XML accepts UTF-8 without DTDs. The reader limits nesting to 256
+- Static XML accepts UTF-8 without DTDs. The reader limits nesting to 256
   elements and retries at most 128 times per document.
 - Access `Packet().rpc.message_id` as an integer reference and
   `Packet().rpc.get.filter.filter_type` as a string reference. Attribute and
   CDATA values have a generated `.value` child in physical Peach paths.
   DSL references and diagnostics omit that child. A user-declared field
-  called `value` remains visible.
+  called `value` remains visible. Report positions point into the input
+  UTF-8 bytes. An attribute or CDATA wrapper starts at its markup and its
+  inner String starts at the raw value, before entity decoding.
 - The validator checks complete consumption and byte equality. Static XML
   retains attribute order, quotes, entity spelling, comments, indentation
   and empty-tag spelling for unchanged content. New values are escaped.
