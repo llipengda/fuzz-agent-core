@@ -821,7 +821,10 @@ def _bind_node(
         # The top-level document's physical "value" has no DSL segment.
         path = None
         names = ancestors
-    elif wrapper_path is not None and (node.name == "value" or node.kind in ("Xml", "XmlElement")):
+    elif wrapper_path is not None and (
+        node.name == "value"
+        or node.kind in ("Xml", "XmlElement", "XmlAttribute", "XmlCharacterData")
+    ):
         path = wrapper_path
     else:
         path = _best_dsl_path(names, candidates)
